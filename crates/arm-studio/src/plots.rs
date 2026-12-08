@@ -14,8 +14,8 @@ pub enum Proj {
 impl Proj {
     pub fn label(self) -> &'static str {
         match self {
-            Proj::Wulff => "(Wulf)",
-            Proj::Lambert => "(Lambert)",
+            Proj::Wulff => "(Wulff)",
+            Proj::Lambert => "(Schmidt)",
         }
     }
 }

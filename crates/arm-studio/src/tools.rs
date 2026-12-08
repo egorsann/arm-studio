@@ -286,8 +286,8 @@ fn settings_window(app: &mut App, ctx: &egui::Context) {
     egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(RichText::new("Spherical projection").strong());
         ui.horizontal(|ui| {
+            ui.radio_value(&mut s.proj, Proj::Lambert, "Equal area (Schmidt / Lambert)");
             ui.radio_value(&mut s.proj, Proj::Wulff, "Equal angle (Wulff)");
-            ui.radio_value(&mut s.proj, Proj::Lambert, "Equal area (Lambert / Schmidt)");
         });
         ui.label(RichText::new("Orthogonal projection (Zijderveld)").strong());
         ui.horizontal(|ui| {

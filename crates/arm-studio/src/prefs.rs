@@ -29,7 +29,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            proj: Proj::Wulff,
+            proj: Proj::Lambert,
             zijd: ZijdConf::default(),
             sym: Symbols::default(),
             site_lat: 50.0,

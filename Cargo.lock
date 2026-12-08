@@ -208,11 +208,11 @@ dependencies = [
 
 [[package]]
 name = "arm-core"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "arm-studio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arm-core",
  "eframe",

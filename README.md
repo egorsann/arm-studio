@@ -13,7 +13,7 @@
   read-out, demagnetization parameters), XYZ plots (front, side, top and any direction of view), PCA (free, include
   origin, anchored; MAD; append the component to the file), Great circle (pole, MAD, normalized weighting or Fisher
   mean; append), Edit data (header, orientation, notes, delete records). Specimen, geographic, tilt-corrected and
-  fully corrected coordinates; Wulff or Lambert projection. Anisotropy JR6 files open directly on the Anisotropy page.
+  fully corrected coordinates; equal-area Schmidt (default) or Wulff projection. Anisotropy JR6 files open directly on the Anisotropy page.
 * **Group statistics**: specimen files or saved means pooled; states and component names to include; Fisher mean,
   orientation matrix / great-circle intersection, VGP with dp / dm and ASD; Normal / Reversed / Invert selection,
   rectangle selection by hemisphere, Disregard / Restore (in memory only), transposed (one polarity) statistics; save
