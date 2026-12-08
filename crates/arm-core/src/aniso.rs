@@ -241,7 +241,8 @@ pub fn tensors_from_rows(rows: &[Jr6Row]) -> Vec<RemTensor> {
 }
 
 /// One specimen of an AGICO `.ams` file: name, and for the in-phase and the out-of-phase part Km and the tensor in
-/// specimen coordinates (north-east-down axes as used here: X, Y, Z of the specimen).
+/// specimen coordinates (north-east-down axes as used here: X, Y, Z of the specimen), plus an optional
+/// specimen-to-geographic rotation (`georot`) from AMS Studio's `AMSG` block or `_geo_dependancy.json`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AmsSpecimen {
     pub name: String,
@@ -249,6 +250,7 @@ pub struct AmsSpecimen {
     pub tensor: M3,
     pub km_out: f64,
     pub tensor_out: M3,
+    pub georot: Option<M3>,
 }
 
 impl AmsSpecimen {
@@ -273,6 +275,87 @@ impl AmsSpecimen {
     }
 }
 
+/// Drill-core cube face / arrow orientation to core frame (matching AMS Studio's `core.rs`).
+fn cube_to_core(face: &str, arrow: &str) -> Option<M3> {
+    let n: V3 = match face {
+        "Up-hole facing" => [0.0, 0.0, -1.0],
+        "Down-hole facing" => [0.0, 0.0, 1.0],
+        "Left side (looking down the hole)" => [-1.0, 0.0, 0.0],
+        "Right side (looking down the hole)" => [1.0, 0.0, 0.0],
+        "Top (away from the bottom-of-hole line)" => [0.0, -1.0, 0.0],
+        "Bottom (towards the bottom-of-hole line)" => [0.0, 1.0, 0.0],
+        _ => return None,
+    };
+    let view = [-n[0], -n[1], -n[2]];
+    let up: V3 = if face == "Up-hole facing" || face == "Down-hole facing" { [0.0, -1.0, 0.0] } else { [0.0, 0.0, -1.0] };
+    let down = [-up[0], -up[1], -up[2]];
+    let right = cross(down, view);
+    let x_s = match arrow {
+        "Up" => up,
+        "Right" => right,
+        "Down" => down,
+        "Left" => [-right[0], -right[1], -right[2]],
+        _ => return None,
+    };
+    let z_s = view;
+    let y_s = cross(z_s, x_s);
+    Some([[x_s[0], y_s[0], z_s[0]], [x_s[1], y_s[1], z_s[1]], [x_s[2], y_s[2], z_s[2]]])
+}
+
+fn rx_ned(deg: f64) -> M3 {
+    let (s, c) = deg.to_radians().sin_cos();
+    [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+}
+
+/// Specimen-to-geographic rotation in north-east-down axes for a drill core cube (matching AMS Studio's `core.rs`).
+pub fn core_rotation_ned(dip_dir: f64, plunge: f64, offset: f64, face: &str, arrow: &str) -> Option<M3> {
+    let strike = (dip_dir + 90.0).rem_euclid(360.0);
+    let dip = 90.0 - plunge;
+    let m = cube_to_core(face, arrow)?;
+    let mut r = rz(strike);
+    for step in [rx_ned(dip), rz(offset), m] {
+        r = mat_mul(&r, &step);
+    }
+    Some(r)
+}
+
+/// Specimen-to-geographic rotation in north-east-down axes for Owens' method (matching AMS Studio's `coords.rs`).
+pub fn owens_rotation_ned(fs: f64, fd: f64, ds: f64, dd: f64) -> M3 {
+    let ds_r = ds.to_radians();
+    let ds_p = (ds_r.sin() * dd.to_radians().cos()).atan2(ds_r.cos()).to_degrees();
+    let mut r = rz(fs);
+    for step in [rx_ned(fd), rz(-ds), rx_ned(-dd), rz(ds_p)] {
+        r = mat_mul(&r, &step);
+    }
+    r
+}
+
+fn read_amsg_block(r: &[u8]) -> Option<M3> {
+    const OFF: usize = 616;
+    const FACES: [&str; 6] = [
+        "Up-hole facing",
+        "Down-hole facing",
+        "Left side (looking down the hole)",
+        "Right side (looking down the hole)",
+        "Top (away from the bottom-of-hole line)",
+        "Bottom (towards the bottom-of-hole line)",
+    ];
+    const ARROWS: [&str; 4] = ["Up", "Right", "Down", "Left"];
+    if r.len() < OFF + 24 || &r[OFF..OFF + 4] != b"AMSG" || r[OFF + 4] != 1 {
+        return None;
+    }
+    let f = |o: usize| f32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]) as f64;
+    let p = [f(OFF + 8), f(OFF + 12), f(OFF + 16), f(OFF + 20)];
+    if !p.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    match r[OFF + 5] {
+        1 => core_rotation_ned(p[0], p[1], p[2], FACES.get(r[OFF + 6] as usize)?, ARROWS.get(r[OFF + 7] as usize)?),
+        2 => Some(owens_rotation_ned(p[0], p[1], p[2], p[3])),
+        _ => None,
+    }
+}
+
 /// Read an `.ams` file: 640-byte records, name at 0; two 144-byte blocks, in-phase at 180 and out-of-phase at 324,
 /// each with Km at +0 and the tensor at +32 as float32 in the order XX, YY, ZZ, XY, YZ, XZ of the specimen axes (the
 /// same values AMS Studio reads as Tyy, Txx, Tzz, Txy, Txz, Tyz with its X and Y swapped).
@@ -294,9 +377,79 @@ pub fn read_ams(bytes: &[u8]) -> Result<Vec<AmsSpecimen>, String> {
             let name = String::from_utf8_lossy(&raw[..end]).trim().to_string();
             let (km, tensor) = block(r, 180);
             let (km_out, tensor_out) = block(r, 324);
-            AmsSpecimen { name, km, tensor, km_out, tensor_out }
+            AmsSpecimen { name, km, tensor, km_out, tensor_out, georot: read_amsg_block(r) }
         })
         .collect())
+}
+
+/// Reads an `.ams` file from disk and attaches any drill-core / Owens `georot` reorientation found in a sibling `_geo`
+/// folder (`<dir>_geo/<dir>_geo_dependancy.json` or `<stem>_geo.ams`, matching AMS Studio). Only reads.
+pub fn read_ams_file(path: &std::path::Path) -> Result<Vec<AmsSpecimen>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut recs = read_ams(&bytes)?;
+    let Some(dir) = path.parent() else { return Ok(recs) };
+    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let dir_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let in_geo = dir_name.to_lowercase().ends_with("_geo");
+    let geo_dir = if in_geo { dir.to_path_buf() } else { dir.join(format!("{dir_name}_geo")) };
+
+    if !in_geo {
+        let partner = geo_dir.join(format!("{stem}_geo.ams"));
+        if let Ok(pb) = std::fs::read(&partner) {
+            if let Ok(precs) = read_ams(&pb) {
+                for (i, r) in recs.iter_mut().enumerate() {
+                    if r.georot.is_none() {
+                        r.georot = precs.get(i).filter(|p| p.name == r.name).or_else(|| precs.iter().find(|p| p.name == r.name)).and_then(|p| p.georot);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut json_candidates = vec![geo_dir.join(format!("{}_dependancy.json", geo_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && p.file_name().map_or(false, |n| n.to_string_lossy().ends_with("_dependancy.json")) {
+                json_candidates.push(p);
+            }
+        }
+    }
+    for jp in json_candidates {
+        let Ok(txt) = std::fs::read_to_string(&jp) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else { continue };
+        let Some(files) = v.get("files").and_then(|f| f.as_object()) else { continue };
+        let geo_name = format!("{}_geo.ams", stem.strip_suffix("_geo").unwrap_or(&stem));
+        let entry = files
+            .get(&file_name)
+            .or_else(|| files.get(&geo_name))
+            .or_else(|| files.values().find(|f| f.get("records").and_then(|r| r.as_array()).map_or(false, |a| a.len() == recs.len())));
+        let Some(arr) = entry.and_then(|e| e.get("records")).and_then(|r| r.as_array()) else { continue };
+        for (i, item) in arr.iter().enumerate() {
+            let Some(obj) = item.as_object() else { continue };
+            let (Some(dd), Some(pl), Some(off), Some(face), Some(arrow)) = (
+                obj.get("dip_direction").and_then(|x| x.as_f64()),
+                obj.get("plunge").and_then(|x| x.as_f64()),
+                obj.get("offset").and_then(|x| x.as_f64()),
+                obj.get("face").and_then(|x| x.as_str()),
+                obj.get("arrow").and_then(|x| x.as_str()),
+            ) else {
+                continue;
+            };
+            let Some(rot) = core_rotation_ned(dd, pl, off, face, arrow) else { continue };
+            let target = recs.get_mut(i).filter(|r| obj.get("name").and_then(|n| n.as_str()).map_or(true, |n| r.name == n));
+            if let Some(r) = target {
+                r.georot = Some(rot);
+            } else if let Some(n) = obj.get("name").and_then(|n| n.as_str()) {
+                for r in recs.iter_mut().filter(|r| r.name == n) {
+                    r.georot = Some(rot);
+                }
+            }
+        }
+        break;
+    }
+    Ok(recs)
 }
 
 /// The AMS specimen that belongs to a remanence specimen name: same name, or a name that ends with it after a
@@ -533,15 +686,53 @@ mod tests {
 
     #[test]
     fn marked_names_match() {
-        let a = vec![AmsSpecimen { name: "B20?".into(), km: 1.0, tensor: I3, km_out: 0.0, tensor_out: [[0.0; 3]; 3] }];
+        let a = vec![AmsSpecimen { name: "B20?".into(), km: 1.0, tensor: I3, km_out: 0.0, tensor_out: [[0.0; 3]; 3], georot: None }];
         assert!(match_ams("B20", &a).is_some());
         assert!(match_ams("B2", &a).is_none());
     }
 
     #[test]
     fn names_match() {
-        let a = vec![AmsSpecimen { name: "SITE01_C7".into(), km: 1.0, tensor: I3, km_out: 0.0, tensor_out: [[0.0; 3]; 3] }];
+        let a = vec![AmsSpecimen { name: "SITE01_C7".into(), km: 1.0, tensor: I3, km_out: 0.0, tensor_out: [[0.0; 3]; 3], georot: None }];
         assert!(match_ams("C7", &a).is_some());
         assert!(match_ams("B2", &a).is_none());
+    }
+
+    #[test]
+    fn core_rotation_matches_ams_studio_dashboard() {
+        let cases = [
+            (118.8, 50.9, 356.0, 316.135, 67.0, 185.906759, 69.727154),
+            (10.0, 20.0, 0.0, 305.0, 69.0, 36.842454, 22.196259),
+            (250.0, -30.0, 45.0, 305.0, 69.0, 158.471077, 48.423302),
+            (77.0, 5.0, 320.0, 313.635, 66.7, 76.609213, 18.492908),
+            (300.0, 80.0, 334.0, 305.0, 69.0, 306.348314, 59.016868),
+        ];
+        for (d, i, boh, dd, p, dg, ig) in cases {
+            let r = core_rotation_ned(dd, p, boh, "Up-hole facing", "Right").unwrap();
+            let (gd, gi) = to_di(lower(mat_vec(&r, from_di(d, i))));
+            assert!((gd - dg).abs() < 1e-4 && (gi - ig).abs() < 1e-4, "{d} {i}: {gd} {gi} vs {dg} {ig}");
+        }
+    }
+
+    #[test]
+    fn read_ams_file_loads_geo_dependency_json() {
+        let dir = std::env::temp_dir().join(format!("arm-aniso-geo-{}", std::process::id())).join("SITE1_AMS");
+        let geo = dir.join("SITE1_AMS_geo");
+        std::fs::create_dir_all(&geo).unwrap();
+        let mut rec = vec![0u8; 640];
+        rec[..3].copy_from_slice(b"B28");
+        for (k, v) in [1.0f32, 1.0, 1.0, 0.0, 0.0, 0.0].iter().enumerate() {
+            rec[212 + 4 * k..216 + 4 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        let ams = dir.join("SITE1_use.ams");
+        std::fs::write(&ams, &rec).unwrap();
+        std::fs::write(
+            geo.join("SITE1_AMS_geo_dependancy.json"),
+            r#"{"files":{"SITE1_use_geo.ams":{"records":[{"index":0,"name":"B28","dip_direction":305.0,"plunge":69.0,"offset":45.0,"face":"Up-hole facing","arrow":"Right"}]}}}"#,
+        )
+        .unwrap();
+        let specs = read_ams_file(&ams).unwrap();
+        assert!(specs[0].georot.is_some());
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
 }

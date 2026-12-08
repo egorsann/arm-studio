@@ -2,7 +2,7 @@
 //! window can be checked without any simulated input. Commands: `open:<path>[,<path>]`, `browse:<dir>`, `file:<i>`,
 //! `mode:preview|browser|group|aniso`, `tab:<0-5>`, `coord:<0-3>`, `limits:<a>,<b>` (positions among the
 //! demagnetization steps), `pca`, `gc`, `group:<file>[,<file>]`, `states:all`, `aniso:<jr6>`, `ams:<ams>`,
-//! `all`, `phase` (in- / out-of-phase AMS), `win:rotation|plane|angle|inclination|vgp|about|settings|ged`, `shot:<png>`, `quit`.
+//! `all`, `geo`, `phase` (in- / out-of-phase AMS), `win:rotation|plane|angle|inclination|vgp|about|settings|ged`, `shot:<png>`, `quit`.
 
 use crate::app::{App, Mode, Tab};
 use std::sync::{Arc, Mutex};
@@ -96,6 +96,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         }
         "ams" => app.aniso.load_ams(arg.into()),
         "all" => app.aniso.all = !app.aniso.all,
+        "geo" => app.aniso.geo = !app.aniso.geo,
         "phase" => app.aniso.out_phase = !app.aniso.out_phase,
         "win" => match arg {
             "settings" => app.tools.settings = Some(app.prefs.clone()),

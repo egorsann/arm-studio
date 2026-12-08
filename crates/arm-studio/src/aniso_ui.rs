@@ -80,7 +80,7 @@ impl Aniso {
         if let Some(i) = self.ams_sets.iter().position(|s| s.path == f) {
             return Ok(i);
         }
-        let recs = std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| aniso::read_ams(&b)).map_err(|e| format!("{}: {e}", f.display()))?;
+        let recs = aniso::read_ams_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
         self.ams_sets.push(AmsSet { path: f.to_path_buf(), recs });
         Ok(self.ams_sets.len() - 1)
     }
@@ -144,7 +144,7 @@ impl Aniso {
             for t in aniso::tensors_from_rows(&rows) {
                 orient.push(rows.iter().find(|r| r.name == t.name).map(|r| {
                     let nz = |x: (f64, f64)| if x.0 == 0.0 && x.1 == 0.0 { None } else { Some(x) };
-                    Orientation { params: OrientParams { p: r.params.unwrap_or(prefs.sym.default_params) }, spec: Some((r.az, r.dip)), bedding: nz(r.bed), fold: nz(r.fold) }
+                    Orientation { params: OrientParams { p: r.params.unwrap_or(prefs.sym.default_params) }, spec: nz((r.az, r.dip)), bedding: nz(r.bed), fold: nz(r.fold) }
                 }));
                 tensors.push(t);
                 src.push(fi);
@@ -204,11 +204,13 @@ impl Aniso {
     }
 
     pub fn matrix(&self, i: usize) -> M3 {
-        if self.geo {
-            self.orient.get(i).copied().flatten().and_then(|o| o.matrix(Coord::Geo)).unwrap_or(I3)
-        } else {
-            I3
+        if !self.geo {
+            return I3;
         }
+        if let Some(m) = self.ams_of(i).and_then(|s| s.georot) {
+            return m;
+        }
+        self.orient.get(i).copied().flatten().and_then(|o| o.matrix(Coord::Geo)).unwrap_or(I3)
     }
 
     pub fn ams_set_of(&self, i: usize) -> Option<&AmsSet> {
@@ -335,9 +337,9 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.radio_value(&mut a.geo, false, "Specimen");
-            let has_geo = a.orient.iter().flatten().any(|o| o.available(Coord::Geo));
+            let has_geo = (0..a.tensors.len()).any(|i| a.ams_of(i).and_then(|s| s.georot).is_some() || a.orient.get(i).copied().flatten().map_or(false, |o| o.available(Coord::Geo)));
             ui.add_enabled_ui(has_geo, |ui| ui.radio_value(&mut a.geo, true, "Geographic"));
-            info_icon(ui, "Geographic axes use the orientation in the JR6 lines. The AMS axes are rotated with the same orientation, so the comparison assumes the AMS was measured on the same specimen with the same X, Y, Z axes.");
+            info_icon(ui, "Geographic axes use the drill-core / Owens reorientation from the paired AMS _geo file when present, else the orientation in the JR6 lines. Both the remanence and the AMS axes are rotated together.");
             ui.separator();
             ui.checkbox(&mut a.all, "All specimens");
             ui.checkbox(&mut a.hide_ams, "Hide AMS");
