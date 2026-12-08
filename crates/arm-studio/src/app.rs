@@ -608,16 +608,30 @@ impl App {
                 }
             }
             Mode::Browser => {
-                let n = self.br_files.len() as i32;
+                self.step_browser_file(d);
+            }
+            Mode::Aniso => {
+                let n = self.aniso.tensors.len() as i32;
                 if n > 0 {
-                    let c = self.br_cur.map_or(if d > 0 { -1 } else { n }, |c| c as i32);
-                    let i = (c + d).clamp(0, n - 1) as usize;
-                    if Some(i) != self.br_cur {
-                        self.select_file(i);
+                    let i = (self.aniso.cur as i32 + d).clamp(0, n - 1) as usize;
+                    if i != self.aniso.cur {
+                        self.aniso.cur = i;
+                        self.aniso.scroll_cur = true;
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    pub fn step_browser_file(&mut self, d: i32) {
+        let n = self.br_files.len() as i32;
+        if n > 0 {
+            let c = self.br_cur.map_or(if d > 0 { -1 } else { n }, |c| c as i32);
+            let i = (c + d).clamp(0, n - 1) as usize;
+            if Some(i) != self.br_cur {
+                self.select_file(i);
+            }
         }
     }
 
@@ -831,6 +845,18 @@ impl App {
         if cmd(egui::Key::A) {
             self.step_specimen(1);
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Q)) {
+            self.step_browser_file(-1);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E)) {
+            self.step_browser_file(1);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Q)) {
+            self.step_specimen(-1);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::E)) {
+            self.step_specimen(1);
+        }
         if cmd(egui::Key::S) && self.mode == Mode::Group {
             self.group.save_as(&self.prefs);
         }
@@ -840,7 +866,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
             self.tools.settings = Some(self.prefs.clone());
         }
-        if !mods.any() && matches!(self.mode, Mode::Preview | Mode::Browser) {
+        if !mods.any() && matches!(self.mode, Mode::Preview | Mode::Browser | Mode::Aniso) {
             if up {
                 self.step_specimen(-1);
             }
@@ -954,10 +980,13 @@ impl App {
                     }
                 }
                 ui.separator();
-                if item(ui, "Previous specimen", "Ctrl+Q", has_spec) {
+                let can_step = has_spec
+                    || (self.mode == Mode::Browser && !self.br_files.is_empty())
+                    || (self.mode == Mode::Aniso && !self.aniso.tensors.is_empty());
+                if item(ui, "Previous specimen", "Q", can_step) {
                     self.step_specimen(-1);
                 }
-                if item(ui, "Next specimen", "Ctrl+A", has_spec) {
+                if item(ui, "Next specimen", "E", can_step) {
                     self.step_specimen(1);
                 }
                 ui.separator();
@@ -2261,5 +2290,39 @@ impl eframe::App for App {
             self.info = Some(format!("Something went wrong and the step was stopped; the program is still running and no file was changed.\n\n{msg}"));
             self.tools = Default::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arm_core::aniso::RemTensor;
+    use arm_core::dir::I3;
+
+    #[test]
+    fn step_specimen_works_in_aniso_preview_and_browser() {
+        let mut app = App::create(Prefs::default());
+        app.mode = Mode::Aniso;
+        for n in ["A", "B", "C"] {
+            app.aniso.tensors.push(RemTensor {
+                name: n.into(),
+                tensor: I3,
+                k: [1.0, 1.0, 1.0],
+                vecs: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                mean: 1.0,
+                measurements: vec![],
+                misfit: 0.0,
+                n_positions: 6,
+            });
+        }
+        assert_eq!(app.aniso.cur, 0);
+        app.step_specimen(1);
+        assert_eq!(app.aniso.cur, 1);
+        app.step_specimen(10);
+        assert_eq!(app.aniso.cur, 2);
+        app.step_specimen(-1);
+        assert_eq!(app.aniso.cur, 1);
+        app.step_specimen(-10);
+        assert_eq!(app.aniso.cur, 0);
     }
 }

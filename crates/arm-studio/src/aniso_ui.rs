@@ -43,6 +43,7 @@ pub struct Aniso {
     pub hide_ams: bool,
     /// the out-of-phase AMS is compared instead of the in-phase AMS (key W)
     pub out_phase: bool,
+    pub scroll_cur: bool,
     oop_hint: Option<Rect>,
     pub msg: Option<String>,
 }
@@ -311,7 +312,12 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
             for (i, t) in a.tensors.iter().enumerate() {
                 let mark = if a.ams_of(i).is_some() { " AMS" } else { "" };
                 let label = RichText::new(format!("{:<wn$} (n={}){mark}", a.label(i), t.n_positions)).monospace();
-                if ui.add(egui::Button::selectable(i == a.cur, label).wrap_mode(egui::TextWrapMode::Truncate).min_size(Vec2::new(ui.available_width(), 0.0))).on_hover_text(if mark.is_empty() { "No AMS record with this name" } else { "An AMS record of this specimen is open" }).clicked() {
+                let resp = ui.add(egui::Button::selectable(i == a.cur, label).wrap_mode(egui::TextWrapMode::Truncate).min_size(Vec2::new(ui.available_width(), 0.0))).on_hover_text(if mark.is_empty() { "No AMS record with this name" } else { "An AMS record of this specimen is open" });
+                if i == a.cur && a.scroll_cur {
+                    resp.scroll_to_me(None);
+                    a.scroll_cur = false;
+                }
+                if resp.clicked() {
                     pick = Some(i);
                 }
             }
