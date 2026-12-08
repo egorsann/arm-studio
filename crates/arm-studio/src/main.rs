@@ -1,0 +1,31 @@
+// no console window on Windows release builds
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+mod aniso_ui;
+mod app;
+mod crash;
+mod fdialog;
+mod group;
+mod icon;
+mod plots;
+mod prefs;
+mod script;
+mod tools;
+mod update;
+
+fn main() -> eframe::Result {
+    crash::install();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--write-icons").unwrap_or(false) {
+        let dir = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "assets".into()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        image::save_buffer(dir.join("icon.png"), &icon::rgba(256), 256, 256, image::ColorType::Rgba8).expect("png");
+        std::fs::write(dir.join("icon.ico"), icon::ico_bytes(&[256, 64, 48, 32, 16])).expect("ico");
+        return Ok(());
+    }
+    let open: Vec<std::path::PathBuf> = std::env::args().skip(1).map(std::path::PathBuf::from).filter(|p| p.exists()).collect();
+    let size = prefs::Prefs::load().win.unwrap_or([1320.0, 860.0]);
+    let viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0, 560.0]).with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 })).with_title("ARM Studio").with_app_id("arm-studio");
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native("ARM Studio", opts, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open.clone())))))
+}

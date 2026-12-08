@@ -1,0 +1,66 @@
+# ARM Studio
+
+[AGICO](https://www.agico.com/) of Brno gave rock magnetism its instruments and its software: the JR-6 and JR-5 spinner magnetometers, the Rema6 anisotropy unit, and **Remasoft 3.0**, the program that has processed palaeomagnetic demagnetization data in laboratories around the world for years. Remasoft 3.0 is the reference, and this project owes everything to it. **ARM Studio is not a replacement for Remasoft 3.0.** It is a companion for people who already work with it: a viewer for Linux and Windows that reads and writes the same `.jr6`, `.jra`, `.rs3`, `.ged` and `.rsf` files, reproduces its demagnetization plots, PCA / great-circle fits and group statistics, and adds an anisotropy-of-remanence page for AIRM / AARM runs measured with Rema6 and compared with AMS.
+
+> **Download (Windows):** [`arm-studio-windows-x64.exe`](https://github.com/egorsann/arm-studio/releases/latest/download/arm-studio-windows-x64.exe) from the [latest release](../../releases/latest) (the SHA-256 is next to it). Double-click it, there is no installer. After that the program tells you at the top right when a newer version exists and installs it with one click. On Linux, `arm-studio-linux-x64` is on the same page, or build from source (below). Try it with the made-up files in [`examples/`](examples).
+
+## What it does
+
+* **Preview** (`File > Open`): JR6 / JRA files (or PMD, RS3) as virtual specimens; overview plots; Import geological
+  data / susceptibility; **Make specimen file(s)** writes one `.rs3` per specimen into a folder you choose (never the
+  folder of the JR6 files).
+* **Browser**: a folder of `.rs3` and `.jr6`/`.jra` files with the views of Remasoft: Overview, Module plots (M, Mx, My, Mz, K, cursor
+  read-out, demagnetization parameters), XYZ plots (front, side, top and any direction of view), PCA (free, include
+  origin, anchored; MAD; append the component to the file), Great circle (pole, MAD, normalized weighting or Fisher
+  mean; append), Edit data (header, orientation, notes, delete records). Specimen, geographic, tilt-corrected and
+  fully corrected coordinates; Wulff or Lambert projection. Anisotropy JR6 files open directly on the Anisotropy page.
+* **Group statistics**: specimen files or saved means pooled; states and component names to include; Fisher mean,
+  orientation matrix / great-circle intersection, VGP with dp / dm and ASD; Normal / Reversed / Invert selection,
+  rectangle selection by hemisphere, Disregard / Restore (in memory only), transposed (one polarity) statistics; save
+  means to `.rsf`, VGPs to a text list, the displayed records as RSF, MPS, SpheriStat, ASCII or JR6.
+* **Anisotropy** (not in Remasoft): remanence tensors from JR6 lines whose steps are Rema6 direction labels (User mode
+  U1..U18, P-mode P1..P15, A, B, C, D modes; table from the REMA6W manual, Figure 13). Works both with one folder per
+  core (finding `<core>_AMS` nearby) and when all measurement files sit in one folder (matching by core prefix or
+  specimen names, keeping same-named specimens from different files separate). Least-squares fit of `M = K h` over all
+  components (the last measurement of a repeated direction is used), normalized eigenvalues, P, Pj, T, L, F, misfit, the
+  angle of each remanence to its field direction (finds mislabelled positions). With the `.ams` file of the same
+  specimens: AMS axes on the same net (K1 red squares, K2 green triangles, K3 blue circles; filled remanence, open AMS)
+  and the angles between the axes. Press **W** to switch between in-phase and out-of-phase AMS (with a red outline
+  reminder while out-of-phase AMS is shown, disableable via the hover popup or `View > Highlight out-of-phase AMS`).
+  Table export to CSV.
+* **Tools**: coordinate system rotation, plane from two lineations, angle between vectors, magnetic inclination, VGP
+  calculator; Geological file editor; Settings (projection, Zijderveld orientation, symbols in step names, default
+  orientation parameters, default site, startup update check).
+
+## Run it
+
+**Windows 10 / 11 (64-bit):** download [`arm-studio-windows-x64.exe`](https://github.com/egorsann/arm-studio/releases/latest/download/arm-studio-windows-x64.exe) from the [latest release](../../releases/latest) (its SHA-256 is attached as `arm-studio-windows-x64.exe.sha256`) and double-click it. The executable is not code-signed, so Windows SmartScreen may say "unknown publisher": choose *More info* then *Run anyway*. Preferences are kept in `%APPDATA%\arm-studio\settings.txt`.
+
+**Linux:** download `arm-studio-linux-x64` from the latest release (`chmod +x` it) or build from source (below); it needs a Wayland or X11 session. Preferences are in `~/.config/arm-studio/settings.txt`.
+
+**From source:**
+
+```
+cargo build --release
+./target/release/arm-studio [files or folder]
+```
+
+Linux needs the usual egui dependencies (X11 or Wayland, OpenGL).
+
+## Updates
+
+At the top right of the menu bar the program shows its version and whether a newer one exists. A click on **Update available** asks, shows what is new and, on *Install*, downloads the new executable from this repository's [releases](../../releases), checks its SHA-256 against the checksum attached to the release, replaces the running program (the old one is deleted at the next start) and offers a restart. It works on any computer that has the executable and an internet connection: TLS and the certificate roots are built in, nothing is installed, no account is needed, and nothing but the request for the release page of this repository leaves the computer. `Help > Look for a new version at start` (or `Auxiliary > Settings`) turns the automatic check off.
+
+## Demo data
+
+`examples/` holds made-up files (no real measurements): `demo_AF.jr6`, `demo_TH.jr6` (two-component
+demagnetization), `demo_AIRM.jr6` (P-mode run with User-mode labels and one mislabelled repeat) and `demo_AMS.ams`.
+They are regenerated by `cargo run -p arm-core --example make_demo -- examples`.
+
+## Status
+
+See [`docs/ORIGINAL_BEHAVIOUR.md`](docs/ORIGINAL_BEHAVIOUR.md) for what is verified against Remasoft and what is still open.
+
+## Legal
+
+ARM Studio is an independent application written from observed behaviour of AGICO's Remasoft 3.0 and the Rema6 / JR-6 manuals. It contains **no AGICO code, binaries, icons or screenshots**. Remasoft, Rema6 and Safyr are products of AGICO, Brno; this project is not affiliated with or endorsed by AGICO. MIT licensed.

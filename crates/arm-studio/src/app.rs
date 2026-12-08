@@ -1,0 +1,2265 @@
+//! The main window: menus, the Preview / Browser / Group statistics / Anisotropy pages, the specimen views and the
+//! side panels. Windows (Settings, tools, GED editor) are in `tools.rs`, Group statistics in `group.rs`, the
+//! remanence anisotropy page in `aniso_ui.rs`.
+
+use crate::plots::{self, Marker, Pal};
+use crate::prefs::Prefs;
+use arm_core::dir::*;
+use arm_core::fit::{self, Anchor, LineFit, PlaneFit};
+use arm_core::model::*;
+use arm_core::orient::Coord;
+use arm_core::stats::{self, Fisher};
+use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Preview,
+    Browser,
+    Group,
+    Aniso,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Overview,
+    Module,
+    Xyz,
+    Pca,
+    Great,
+    Edit,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Overview, Tab::Module, Tab::Xyz, Tab::Pca, Tab::Great, Tab::Edit];
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Module => "Module plots",
+            Tab::Xyz => "XYZ plots",
+            Tab::Pca => "PCA",
+            Tab::Great => "Great circle",
+            Tab::Edit => "Edit data",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GcResult {
+    Plane(PlaneFit),
+    Mean(Fisher),
+}
+
+/// Plot export / copy requested from the Graphics menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shot {
+    Copy,
+    Export,
+}
+
+pub struct App {
+    pub prefs: Prefs,
+    pub mode: Mode,
+    pub tab: Tab,
+    pub coord: Coord,
+
+    // Preview: virtual specimens from JR6 files
+    pub pv_files: Vec<PathBuf>,
+    pub pv_specs: Vec<Specimen>,
+    pub pv_cur: usize,
+
+    // Browser: specimen files of a folder
+    pub br_dir: Option<PathBuf>,
+    pub br_subdirs: Vec<PathBuf>,
+    pub br_files: Vec<PathBuf>,
+    pub br_cur: Option<usize>,
+    pub br_spec: Option<Specimen>,
+    pub br_error: Option<String>,
+    pub edit_dirty: bool,
+
+    // record selection of the current specimen (indices into records)
+    pub sel: Vec<bool>,
+    pub sel_anchor: Option<usize>,
+    pub lim: (Option<usize>, Option<usize>),
+    pub include_origin: bool,
+    pub anchor_last: bool,
+    pub pca: Option<LineFit>,
+    pub pca_reversed: bool,
+    pub gc_normalized: bool,
+    pub gc_fisher: bool,
+    pub gc: Option<GcResult>,
+    pub pca_name: String,
+    pub pca_note: String,
+    pub gc_name: String,
+    pub gc_note: String,
+    pub lim_text: (String, String),
+    pub zoom: Option<[f64; 4]>,
+    pub zoom_drag: Option<Pos2>,
+    pub show_table: bool,
+    pub module_show: [bool; 5],
+    pub preview_mxyz: bool,
+    pub xyz_angle: f64,
+    pub big_cross: bool,
+
+    pub group: crate::group::Group,
+    pub aniso: crate::aniso_ui::Aniso,
+    pub tools: crate::tools::Tools,
+
+    pub info: Option<String>,
+    pub confirm_browse: Option<PathBuf>,
+    pub shot: Option<Shot>,
+    pub shot_rect: Option<Rect>,
+    pub shot_slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    pub shot_pending: Option<(Shot, Rect, f32)>,
+    pub prefs_saved: Prefs,
+    pub last_size: Option<[f32; 2]>,
+    pub script: crate::script::Script,
+    pub up: crate::update::Updater,
+    pub update_started: bool,
+}
+
+pub fn apply_style(ctx: &egui::Context, dark: bool) {
+    use egui::CornerRadius;
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let accent = if dark { Color32::from_rgb(106, 160, 255) } else { Color32::from_rgb(59, 130, 246) };
+    v.selection.bg_fill = if dark { Color32::from_rgb(34, 58, 104) } else { accent.gamma_multiply(0.35) };
+    v.selection.stroke = Stroke::new(1.0, accent);
+    v.hyperlink_color = accent;
+    let r = CornerRadius::same(6);
+    v.widgets.noninteractive.corner_radius = r;
+    v.widgets.inactive.corner_radius = r;
+    v.widgets.hovered.corner_radius = r;
+    v.widgets.active.corner_radius = r;
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    if dark {
+        let c = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+        v.panel_fill = c(0x16181d);
+        v.window_fill = c(0x171a1f);
+        v.window_stroke = Stroke::new(1.0, c(0x333842));
+        v.extreme_bg_color = c(0x111317);
+        v.faint_bg_color = c(0x1b1e24);
+        v.code_bg_color = c(0x1e2228);
+        v.widgets.noninteractive.bg_fill = c(0x171a1f);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c(0x262a31));
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, c(0xd9dce1));
+        v.widgets.inactive.bg_fill = c(0x1e2228);
+        v.widgets.inactive.weak_bg_fill = c(0x1e2228);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, c(0x2b3039));
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, c(0xd9dce1));
+        v.widgets.hovered.bg_fill = c(0x262a31);
+        v.widgets.hovered.weak_bg_fill = c(0x262a31);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, c(0x36508a));
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, c(0xf0f2f5));
+        v.widgets.active.bg_fill = c(0x333842);
+        v.widgets.active.weak_bg_fill = c(0x333842);
+        v.widgets.active.bg_stroke = Stroke::new(1.0, accent);
+        v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        v.widgets.open.bg_fill = c(0x262a31);
+        v.widgets.open.weak_bg_fill = c(0x262a31);
+        v.popup_shadow.color = Color32::from_black_alpha(90);
+        v.window_shadow.color = Color32::from_black_alpha(90);
+    } else {
+        v.panel_fill = Color32::from_rgb(244, 246, 249);
+    }
+    ctx.set_visuals(v);
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(6.0, 5.0);
+        s.spacing.button_padding = Vec2::new(8.0, 4.0);
+    });
+}
+
+pub fn item(ui: &mut Ui, label: &str, sc: &str, enabled: bool) -> bool {
+    let b = egui::Button::new(label).shortcut_text(sc);
+    let r = ui.add_enabled(enabled, b).clicked();
+    if r {
+        ui.close();
+    }
+    r
+}
+
+/// A small circled (i) that shows `text` when the pointer rests on it.
+pub fn info_icon(ui: &mut Ui, text: &str) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+    let col = ui.visuals().weak_text_color();
+    ui.painter().circle_stroke(rect.center(), 6.0, Stroke::new(1.0, col));
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "i", egui::FontId::proportional(10.5), col);
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(380.0);
+        ui.label(text);
+    });
+}
+
+/// Files the Browser lists: specimen files and JR6 data (demagnetization or remanence anisotropy).
+fn is_listed(p: &Path) -> bool {
+    p.extension().map_or(false, |e| ["rs3", "jr6", "jra"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn is_rs3(p: &Path) -> bool {
+    p.extension().map_or(false, |e| e.eq_ignore_ascii_case("rs3"))
+}
+
+/// The state label as shown in lists: `NRM`, `20 mT`, `500 °C`, `C name`.
+pub fn state_label(sp: &Specimen, r: &Record) -> String {
+    match r.kind {
+        Kind::Nrm => "NRM".into(),
+        Kind::Step => {
+            let u = sp.step_unit.trim();
+            if r.state.parse::<f64>().is_ok() && !u.is_empty() {
+                format!("{}{}", r.state, u)
+            } else {
+                r.state.clone()
+            }
+        }
+        Kind::Component | Kind::GreatCircle => r.state.clone(),
+    }
+}
+
+pub fn fmt_di(v: Option<V3>) -> (String, String) {
+    match v {
+        Some(v) => {
+            let (d, i) = to_di(v);
+            (format!("{:.1}", (d * 10.0).round() / 10.0 % 360.0), format!("{:.1}", (i * 10.0).round() / 10.0 + 0.0))
+        }
+        None => (String::new(), String::new()),
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>) -> App {
+        let prefs = Prefs::load();
+        apply_style(&cc.egui_ctx, prefs.dark);
+        cc.egui_ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        let mut app = App::create(prefs);
+        app.open_paths(open);
+        app
+    }
+
+    pub fn create(prefs: Prefs) -> App {
+        let mut app = App {
+            prefs_saved: prefs.clone(),
+            prefs,
+            mode: Mode::Browser,
+            tab: Tab::Overview,
+            coord: Coord::Geo,
+            pv_files: vec![],
+            pv_specs: vec![],
+            pv_cur: 0,
+            br_dir: None,
+            br_subdirs: vec![],
+            br_files: vec![],
+            br_cur: None,
+            br_spec: None,
+            br_error: None,
+            edit_dirty: false,
+            sel: vec![],
+            sel_anchor: None,
+            lim: (None, None),
+            include_origin: false,
+            anchor_last: false,
+            pca: None,
+            pca_reversed: false,
+            gc_normalized: false,
+            gc_fisher: false,
+            gc: None,
+            pca_name: String::new(),
+            pca_note: String::new(),
+            gc_name: String::new(),
+            gc_note: String::new(),
+            lim_text: (String::new(), String::new()),
+            zoom: None,
+            zoom_drag: None,
+            show_table: false,
+            module_show: [true, true, true, true, true],
+            preview_mxyz: false,
+            xyz_angle: 229.0,
+            big_cross: false,
+            group: Default::default(),
+            aniso: Default::default(),
+            tools: Default::default(),
+            info: None,
+            confirm_browse: None,
+            shot: None,
+            shot_rect: None,
+            shot_slot: Default::default(),
+            shot_pending: None,
+            last_size: None,
+            script: Default::default(),
+            up: Default::default(),
+            update_started: false,
+        };
+        if let Some(d) = app.prefs.browser_dir.clone() {
+            if d.is_dir() {
+                app.set_browser_dir(d);
+            }
+        }
+        app
+    }
+
+    pub fn pal(&self) -> Pal {
+        Pal::new(self.prefs.dark)
+    }
+
+    /// Opens what was given on the command line (JR6 files go to Preview, a folder or .rs3 file to the Browser).
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut jr6 = vec![];
+        for p in paths {
+            if p.is_dir() {
+                self.set_browser_dir(p);
+                self.mode = Mode::Browser;
+            } else if is_rs3(&p) {
+                if let Some(d) = p.parent() {
+                    self.set_browser_dir(d.to_path_buf());
+                }
+                if let Some(i) = self.br_files.iter().position(|f| f == &p) {
+                    self.select_file(i);
+                }
+                self.mode = Mode::Browser;
+            } else {
+                jr6.push(p);
+            }
+        }
+        if !jr6.is_empty() {
+            self.open_preview(jr6);
+        }
+    }
+
+    // ------------------------------------------------------------ current specimen
+
+    pub fn cur_spec(&self) -> Option<&Specimen> {
+        match self.mode {
+            Mode::Preview => self.pv_specs.get(self.pv_cur),
+            Mode::Browser => self.br_spec.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn cur_spec_mut(&mut self) -> Option<&mut Specimen> {
+        match self.mode {
+            Mode::Preview => self.pv_specs.get_mut(self.pv_cur),
+            Mode::Browser => self.br_spec.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// The coordinate system shown: the chosen one, or the best one available.
+    pub fn eff_coord(&self, sp: &Specimen) -> Coord {
+        if sp.header.orient.available(self.coord) {
+            self.coord
+        } else {
+            sp.best_coord()
+        }
+    }
+
+    fn reset_analysis(&mut self) {
+        self.pca = None;
+        self.gc = None;
+        self.pca_reversed = false;
+        self.zoom = None;
+    }
+
+    /// Called when another specimen is shown: the selection keeps the same records (by position) as in Remasoft,
+    /// limited to the new record count.
+    fn specimen_changed(&mut self) {
+        let n = self.cur_spec().map_or(0, |s| s.records.len());
+        self.sel.resize(n, false);
+        self.reset_analysis();
+        self.lim = self.sel_limits();
+        self.update_lim_text();
+        self.edit_dirty = false;
+        self.tools.edit_cache = None;
+    }
+
+    // ------------------------------------------------------------ Preview
+
+    pub fn open_preview(&mut self, files: Vec<PathBuf>) {
+        let mut specs: Vec<Specimen> = vec![];
+        let mut errs = vec![];
+        let mut ged = vec![];
+        let mut aniso_files: Vec<PathBuf> = vec![];
+        let mut n_aniso = 0usize;
+        for f in &files {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let bytes = match std::fs::read(f) {
+                Ok(b) => b,
+                Err(e) => {
+                    errs.push(format!("{}: {e}", f.display()));
+                    continue;
+                }
+            };
+            let text = arm_core::rs3::decode_text(&bytes);
+            match ext.as_str() {
+                "ged" => match arm_core::ged::GedFile::parse(&text) {
+                    Ok(g) => ged.push((f.clone(), g)),
+                    Err(e) => errs.push(format!("{}: {e}", f.display())),
+                },
+                "pmd" => match arm_core::io_extra::import_pmd(&text, &self.prefs.sym) {
+                    Ok(s) => specs.push(s),
+                    Err(e) => errs.push(format!("{}: {e}", f.display())),
+                },
+                "rs3" => match arm_core::rs3::parse(&text) {
+                    Ok(s) => specs.push(s),
+                    Err(e) => errs.push(format!("{}: {e}", f.display())),
+                },
+                _ => match arm_core::jr6::parse_rows(&text) {
+                    Ok(rows) => {
+                        // remanence anisotropy runs go to the Anisotropy page, the rest stays here
+                        let an = arm_core::aniso::anisotropy_specimens(&rows);
+                        if !an.is_empty() {
+                            aniso_files.push(f.clone());
+                            n_aniso += an.len();
+                        }
+                        let rows: Vec<arm_core::jr6::Jr6Row> = rows.into_iter().filter(|r| !an.contains(&r.name)).collect();
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        let mut sym = self.prefs.sym.clone();
+                        if ext == "jra" {
+                            // .jra lines carry no orientation parameters: the defaults are used
+                            sym.default_params = self.prefs.sym.default_params;
+                        }
+                        let mut new = arm_core::jr6::make_specimens(&rows, &sym);
+                        if ext == "jra" {
+                            for s in &mut new {
+                                s.header.orient.params.p = self.prefs.sym.default_params;
+                            }
+                        }
+                        // the same specimen in several files (one file per step) is joined
+                        for s in new {
+                            if let Some(e) = specs.iter_mut().find(|e| e.header.name == s.header.name) {
+                                e.records.extend(s.records);
+                                if e.demag == DemagType::Unknown {
+                                    e.demag = s.demag;
+                                    e.step_unit = s.step_unit;
+                                }
+                                e.sort_steps();
+                            } else {
+                                specs.push(s);
+                            }
+                        }
+                    }
+                    Err(e) => errs.push(format!("{}: {e}", f.display())),
+                },
+            }
+        }
+        if let Some(d) = files.first().and_then(|f| f.parent()) {
+            self.prefs.open_dir = Some(d.to_path_buf());
+        }
+        if !ged.is_empty() && specs.is_empty() {
+            // geological files open in the Geological file window
+            let (p, g) = ged.remove(0);
+            self.tools.open_ged(Some(p), g);
+            if !errs.is_empty() {
+                self.info = Some(errs.join("\n"));
+            }
+            return;
+        }
+        if !aniso_files.is_empty() {
+            let prefs = self.prefs.clone();
+            self.aniso.load(aniso_files, &prefs);
+            if specs.is_empty() {
+                self.mode = Mode::Aniso;
+                if !errs.is_empty() {
+                    self.info = Some(errs.join("\n"));
+                }
+                return;
+            }
+            errs.push(format!("Remanence anisotropy runs (n={n_aniso}) were opened on the Anisotropy page."));
+        }
+        if !errs.is_empty() {
+            self.info = Some(errs.join("\n"));
+        }
+        if specs.is_empty() {
+            return;
+        }
+        self.pv_files = files;
+        self.pv_specs = specs;
+        self.pv_cur = 0;
+        self.mode = Mode::Preview;
+        self.sel.clear();
+        self.specimen_changed();
+    }
+
+    pub fn make_specimen_files(&mut self) {
+        if self.pv_specs.is_empty() {
+            return;
+        }
+        let mut dlg = crate::fdialog::FileDialog::new().set_title("Make specimen file(s): choose the folder for the new .rs3 files");
+        if let Some(d) = self.prefs.out_dir.clone().or_else(|| self.prefs.browser_dir.clone()) {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(dir) = dlg.pick_folder() else { return };
+        // never into the folder of the JR6 files: those stay untouched
+        if self.pv_files.iter().any(|f| f.parent() == Some(dir.as_path())) {
+            self.info = Some("The specimen files are not written into the folder of the JR6 data files, which stays as it is. Please choose or create another folder (for example a sibling folder ..._rs3).".into());
+            return;
+        }
+        let mut written = 0;
+        let mut errs = vec![];
+        let mut overwritten = 0;
+        for sp in &self.pv_specs {
+            let p = dir.join(format!("{}.rs3", file_stem_for(&sp.header.name)));
+            if p.exists() {
+                overwritten += 1;
+            }
+            match arm_core::rs3::write_file(&p, sp) {
+                Ok(()) => written += 1,
+                Err(e) => errs.push(format!("{}: {e}", p.display())),
+            }
+        }
+        self.prefs.out_dir = Some(dir.clone());
+        if errs.is_empty() {
+            self.confirm_browse = Some(dir.clone());
+            self.info = Some(format!(
+                "Files for individual specimens (*.rs3) were successfully written to:\n{}\n\n(n={written}{})",
+                dir.display(),
+                if overwritten > 0 { format!(", of which {overwritten} replaced files of the same name") } else { String::new() }
+            ));
+        } else {
+            self.info = Some(errs.join("\n"));
+        }
+    }
+
+    // ------------------------------------------------------------ Browser
+
+    pub fn set_browser_dir(&mut self, d: PathBuf) {
+        self.br_subdirs.clear();
+        self.br_files.clear();
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    self.br_subdirs.push(p);
+                } else if is_listed(&p) {
+                    self.br_files.push(p);
+                }
+            }
+        }
+        let key = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        self.br_subdirs.sort_by_key(key);
+        self.br_files.sort_by_key(key);
+        let keep = self.br_cur.and_then(|i| self.br_files_prev_name(i));
+        self.br_dir = Some(d.clone());
+        self.prefs.browser_dir = Some(d);
+        self.br_cur = None;
+        if let Some(name) = keep {
+            if let Some(i) = self.br_files.iter().position(|f| f.file_name().map(|n| n.to_string_lossy().to_string()) == Some(name.clone())) {
+                self.br_cur = Some(i);
+            }
+        }
+        if self.br_cur.is_none() {
+            self.br_spec = None;
+        }
+    }
+
+    fn br_files_prev_name(&self, _i: usize) -> Option<String> {
+        None
+    }
+
+    pub fn refresh_file_list(&mut self) {
+        let cur = self.br_cur.and_then(|i| self.br_files.get(i).cloned());
+        if let Some(d) = self.br_dir.clone() {
+            self.set_browser_dir(d);
+        }
+        if let Some(c) = cur {
+            if let Some(i) = self.br_files.iter().position(|f| *f == c) {
+                self.br_cur = Some(i);
+            }
+        }
+    }
+
+    pub fn select_file(&mut self, i: usize) {
+        let Some(p) = self.br_files.get(i).cloned() else { return };
+        self.br_cur = Some(i);
+        if !is_rs3(&p) {
+            self.open_jr6_from_browser(p);
+            return;
+        }
+        match arm_core::rs3::read_file(&p) {
+            Ok(s) => {
+                self.br_spec = Some(s);
+                self.br_error = None;
+            }
+            Err(e) => {
+                self.br_spec = None;
+                self.br_error = Some(e.to_string());
+            }
+        }
+        self.specimen_changed();
+    }
+
+    /// A JR6 file picked in the Browser: a remanence anisotropy run (every step a Rema6 direction label) opens on the
+    /// Anisotropy page, with the AMS of the same core when one is found; demagnetization data open in Preview.
+    fn open_jr6_from_browser(&mut self, p: PathBuf) {
+        self.open_preview(vec![p]);
+    }
+
+    pub fn step_specimen(&mut self, d: i32) {
+        match self.mode {
+            Mode::Preview => {
+                let n = self.pv_specs.len() as i32;
+                if n > 0 {
+                    self.pv_cur = (self.pv_cur as i32 + d).clamp(0, n - 1) as usize;
+                    self.specimen_changed();
+                }
+            }
+            Mode::Browser => {
+                let n = self.br_files.len() as i32;
+                if n > 0 {
+                    let c = self.br_cur.map_or(if d > 0 { -1 } else { n }, |c| c as i32);
+                    let i = (c + d).clamp(0, n - 1) as usize;
+                    if Some(i) != self.br_cur {
+                        self.select_file(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn save_current(&mut self) {
+        let (Some(i), Some(sp)) = (self.br_cur, self.br_spec.clone()) else { return };
+        let Some(p) = self.br_files.get(i).cloned() else { return };
+        match arm_core::rs3::write_file(&p, &sp) {
+            Ok(()) => self.edit_dirty = false,
+            Err(e) => self.info = Some(format!("{}: {e}", p.display())),
+        }
+    }
+
+    // ------------------------------------------------------------ selection and limits
+
+    /// Indices of the demagnetization records of the current specimen.
+    pub fn demag_idx(&self) -> Vec<usize> {
+        self.cur_spec().map(|s| s.demag_indices()).unwrap_or_default()
+    }
+
+    fn sel_limits(&self) -> (Option<usize>, Option<usize>) {
+        let d = self.demag_idx();
+        let s: Vec<usize> = d.iter().copied().filter(|&i| self.sel.get(i).copied().unwrap_or(false)).collect();
+        (s.first().copied(), s.last().copied())
+    }
+
+    fn update_lim_text(&mut self) {
+        let sp = self.cur_spec();
+        let f = |i: Option<usize>| -> String { sp.and_then(|s| i.and_then(|i| s.records.get(i)).map(|r| r.state.clone())).unwrap_or_default() };
+        self.lim_text = (f(self.lim.0), f(self.lim.1));
+    }
+
+    /// Sets the limits and selects the records between them.
+    pub fn set_limits(&mut self, a: Option<usize>, b: Option<usize>) {
+        self.lim = (a, b);
+        let d = self.demag_idx();
+        let n = self.cur_spec().map_or(0, |s| s.records.len());
+        self.sel = vec![false; n];
+        if let (Some(a), Some(b)) = (a, b) {
+            let pa = d.iter().position(|&i| i == a);
+            let pb = d.iter().position(|&i| i == b);
+            if let (Some(pa), Some(pb)) = (pa, pb) {
+                let (lo, hi) = (pa.min(pb), pa.max(pb));
+                for &i in &d[lo..=hi] {
+                    self.sel[i] = true;
+                }
+            }
+        } else if let Some(a) = a.or(b) {
+            if a < n {
+                self.sel[a] = true;
+            }
+        }
+        self.reset_analysis();
+        self.update_lim_text();
+    }
+
+    pub fn click_record(&mut self, i: usize, mods: egui::Modifiers) {
+        let n = self.cur_spec().map_or(0, |s| s.records.len());
+        self.sel.resize(n, false);
+        if mods.shift {
+            let a = self.sel_anchor.unwrap_or(i);
+            let (lo, hi) = (a.min(i), a.max(i));
+            if !mods.command {
+                self.sel = vec![false; n];
+            }
+            for k in lo..=hi {
+                self.sel[k] = true;
+            }
+        } else if mods.command {
+            self.sel[i] = !self.sel[i];
+            self.sel_anchor = Some(i);
+        } else {
+            self.sel = vec![false; n];
+            self.sel[i] = true;
+            self.sel_anchor = Some(i);
+        }
+        self.lim = self.sel_limits();
+        self.reset_analysis();
+        self.update_lim_text();
+    }
+
+    /// The demagnetization vectors (specimen coordinates) between the limits, in order.
+    pub fn limit_points(&self) -> Vec<V3> {
+        let Some(sp) = self.cur_spec() else { return vec![] };
+        let d = sp.demag_indices();
+        d.iter().filter(|&&i| self.sel.get(i).copied().unwrap_or(false)).map(|&i| sp.records[i].vector()).collect()
+    }
+
+    pub fn calculate_pca(&mut self) {
+        if self.pca.is_some() {
+            // the button reads REVERSE after a calculation
+            self.pca_reversed = !self.pca_reversed;
+            return;
+        }
+        let pts = self.limit_points();
+        let anchor = Anchor::from_boxes(self.include_origin, self.anchor_last);
+        self.pca = fit::line_fit(&pts, anchor);
+        self.pca_reversed = false;
+        if self.pca.is_none() {
+            self.info = Some("Select at least two demagnetization steps (the limits) first.".into());
+        }
+    }
+
+    pub fn pca_result(&self) -> Option<LineFit> {
+        self.pca.map(|p| if self.pca_reversed { p.reverse() } else { p })
+    }
+
+    pub fn calculate_gc(&mut self) {
+        let pts = self.limit_points();
+        if self.gc_fisher {
+            let dirs: Vec<V3> = pts.iter().map(|p| unit(*p)).collect();
+            self.gc = stats::fisher(&dirs).map(GcResult::Mean);
+        } else {
+            self.gc = fit::plane_fit(&pts, self.gc_normalized).map(GcResult::Plane);
+        }
+        if self.gc.is_none() {
+            self.info = Some("Select at least two demagnetization steps (the limits) first.".into());
+        }
+    }
+
+    fn limit_names(&self) -> (String, String) {
+        let Some(sp) = self.cur_spec() else { return Default::default() };
+        let f = |i: Option<usize>| i.and_then(|i| sp.records.get(i)).map(|r| r.state.clone()).unwrap_or_default();
+        (f(self.lim.0), f(self.lim.1))
+    }
+
+    pub fn append_pca(&mut self) {
+        let Some(f) = self.pca_result() else { return };
+        if self.pca_name.trim().is_empty() {
+            self.info = Some("No component name inserted!".into());
+            return;
+        }
+        let (l1, mut l2) = self.limit_names();
+        let anchor = Anchor::from_boxes(self.include_origin, self.anchor_last);
+        if matches!(anchor, Anchor::Origin | Anchor::IncludeOrigin) {
+            l2 = "Origin".into();
+        }
+        let mut r = Record::new(Kind::Component, &format!("{}{}", self.prefs.sym.pc_prefix, self.pca_name.trim()), scale(f.dir, f.intensity));
+        r.prec = f.mad;
+        r.limit1 = l1;
+        r.limit2 = l2;
+        r.note = self.pca_note.trim().to_string();
+        self.append_record(r);
+    }
+
+    pub fn append_gc(&mut self) {
+        let Some(g) = self.gc else { return };
+        if self.gc_name.trim().is_empty() {
+            self.info = Some("No component name inserted!".into());
+            return;
+        }
+        let (l1, l2) = self.limit_names();
+        let r = match g {
+            GcResult::Plane(p) => {
+                let mut r = Record::new(Kind::GreatCircle, &format!("{}{}", self.prefs.sym.gc_prefix, self.gc_name.trim()), p.pole);
+                r.prec = p.mad;
+                r
+            }
+            GcResult::Mean(f) => {
+                let mut r = Record::new(Kind::Component, &format!("{}{}", self.prefs.sym.pc_prefix, self.gc_name.trim()), f.dir);
+                r.prec = f.a95;
+                r
+            }
+        };
+        let mut r = r;
+        r.limit1 = l1;
+        r.limit2 = l2;
+        r.note = self.gc_note.trim().to_string();
+        self.append_record(r);
+    }
+
+    fn append_record(&mut self, r: Record) {
+        if self.mode != Mode::Browser {
+            return;
+        }
+        if let Some(sp) = self.br_spec.as_mut() {
+            sp.records.push(r);
+            self.sel.push(false);
+        }
+        self.save_current();
+    }
+
+    // ------------------------------------------------------------ frame
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (mods, up, down) = ctx.input(|i| (i.modifiers, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+        let cmd = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
+        if cmd(egui::Key::O) {
+            self.menu_open();
+        }
+        if cmd(egui::Key::B) {
+            self.mode = Mode::Browser;
+        }
+        if cmd(egui::Key::G) {
+            self.mode = Mode::Group;
+        }
+        if cmd(egui::Key::N) {
+            self.tools.open_ged(None, Default::default());
+        }
+        if cmd(egui::Key::I) {
+            self.menu_convert();
+        }
+        if cmd(egui::Key::E) {
+            self.shot = Some(Shot::Export);
+        }
+        if cmd(egui::Key::Q) {
+            self.step_specimen(-1);
+        }
+        if cmd(egui::Key::A) {
+            self.step_specimen(1);
+        }
+        if cmd(egui::Key::S) && self.mode == Mode::Group {
+            self.group.save_as(&self.prefs);
+        }
+        if self.mode == Mode::Aniso && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::W)) {
+            self.aniso.out_phase = !self.aniso.out_phase;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+            self.tools.settings = Some(self.prefs.clone());
+        }
+        if !mods.any() && matches!(self.mode, Mode::Preview | Mode::Browser) {
+            if up {
+                self.step_specimen(-1);
+            }
+            if down {
+                self.step_specimen(1);
+            }
+        }
+    }
+
+    pub fn menu_open(&mut self) {
+        match self.mode {
+            Mode::Group => self.group.open_dialog(&mut self.prefs),
+            Mode::Aniso => self.aniso.open_dialog(&mut self.prefs),
+            _ => {
+                let mut dlg = crate::fdialog::FileDialog::new()
+                    .set_title("Open")
+                    .add_filter("JR6 file(s) (*.jr6)", &["jr6", "JR6"])
+                    .add_filter("JRA file(s) (*.jra)", &["jra", "JRA"])
+                    .add_filter("Geological file(s) (*.ged)", &["ged", "GED"])
+                    .add_filter("GSC-Pacific PMD file(s) (*.pmd)", &["pmd", "PMD"])
+                    .add_filter("All files", &["*"]);
+                if let Some(d) = self.prefs.open_dir.clone() {
+                    dlg = dlg.set_directory(d);
+                }
+                if let Some(f) = dlg.pick_files() {
+                    self.open_preview(f);
+                }
+            }
+        }
+    }
+
+    /// File > Convert specimen file(s): other formats to .rs3 in a chosen folder.
+    pub fn menu_convert(&mut self) {
+        let mut dlg = crate::fdialog::FileDialog::new().set_title("Convert specimen file(s)").add_filter("GSC-Pacific PMD file(s) (*.pmd)", &["pmd", "PMD"]).add_filter("JR6 file(s) (*.jr6)", &["jr6", "JR6"]);
+        if let Some(d) = self.prefs.open_dir.clone() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(files) = dlg.pick_files() else { return };
+        self.open_preview(files);
+        if !self.pv_specs.is_empty() {
+            self.make_specimen_files();
+        }
+    }
+
+    fn menubar(&mut self, ui: &mut Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            let has_spec = self.cur_spec().is_some();
+            ui.menu_button("File", |ui| {
+                ui.menu_button("New", |ui| {
+                    if item(ui, "Geological file", "Ctrl+N", true) {
+                        self.tools.open_ged(None, Default::default());
+                    }
+                });
+                if item(ui, "Open ...", "Ctrl+O", true) {
+                    self.menu_open();
+                }
+                if item(ui, "Browser", "Ctrl+B", true) {
+                    self.mode = Mode::Browser;
+                }
+                if item(ui, "Group statistics", "Ctrl+G", true) {
+                    self.mode = Mode::Group;
+                }
+                if item(ui, "Convert specimen file(s) ...", "Ctrl+I", true) {
+                    self.menu_convert();
+                }
+                ui.separator();
+                if item(ui, "Save as ...", "Ctrl+S", self.mode == Mode::Group && !self.group.items.is_empty()) {
+                    self.group.save_as(&self.prefs);
+                }
+                if item(ui, "Reload", "", true) {
+                    match self.mode {
+                        Mode::Preview => {
+                            let f = self.pv_files.clone();
+                            if !f.is_empty() {
+                                self.open_preview(f);
+                            }
+                        }
+                        Mode::Browser => {
+                            if let Some(i) = self.br_cur {
+                                self.select_file(i);
+                            }
+                        }
+                        Mode::Group => self.group.reload(),
+                        Mode::Aniso => self.aniso.reload(),
+                    }
+                }
+                if item(ui, "Close", "", true) {
+                    match self.mode {
+                        Mode::Preview => {
+                            self.pv_specs.clear();
+                            self.pv_files.clear();
+                            self.mode = Mode::Browser;
+                        }
+                        Mode::Group => self.group = Default::default(),
+                        Mode::Aniso => self.aniso = Default::default(),
+                        Mode::Browser => {
+                            self.br_spec = None;
+                            self.br_cur = None;
+                        }
+                    }
+                }
+                ui.separator();
+                if item(ui, "Exit", "", true) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                for t in Tab::ALL {
+                    if item(ui, t.label(), "", self.mode == Mode::Browser) {
+                        self.tab = t;
+                    }
+                }
+                ui.separator();
+                if item(ui, "Previous specimen", "Ctrl+Q", has_spec) {
+                    self.step_specimen(-1);
+                }
+                if item(ui, "Next specimen", "Ctrl+A", has_spec) {
+                    self.step_specimen(1);
+                }
+                ui.separator();
+                let mut d = self.prefs.dark;
+                if ui.checkbox(&mut d, "Dark theme").changed() {
+                    self.prefs.dark = d;
+                    apply_style(ui.ctx(), d);
+                }
+                let mut b = self.prefs.browser_open;
+                if ui.checkbox(&mut b, "File browser").changed() {
+                    self.prefs.browser_open = b;
+                }
+                ui.separator();
+                if item(ui, if self.aniso.out_phase { "In-phase AMS (Anisotropy page)" } else { "Out-of-phase AMS (Anisotropy page)" }, "W", true) {
+                    self.aniso.out_phase = !self.aniso.out_phase;
+                    self.mode = Mode::Aniso;
+                }
+                let mut h = self.prefs.oop_highlight;
+                if ui.checkbox(&mut h, "Highlight out-of-phase AMS").on_hover_text("A fat red outline around the Out-of-phase AMS button while the out-of-phase AMS is shown, so you do not forget what you are looking at").changed() {
+                    self.prefs.oop_highlight = h;
+                    self.prefs.save();
+                }
+            });
+            ui.menu_button("Graphics", |ui| {
+                if item(ui, "Export (PNG) ...", "Ctrl+E", true) {
+                    self.shot = Some(Shot::Export);
+                }
+                if item(ui, "Copy to clipboard", "", true) {
+                    self.shot = Some(Shot::Copy);
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                if item(ui, "Coordinate system rotation", "", true) {
+                    self.tools.open(crate::tools::Win::Rotation);
+                }
+                if item(ui, "Plane from 2 lineations", "", true) {
+                    self.tools.open(crate::tools::Win::Plane);
+                }
+                if item(ui, "Angle between vectors", "", true) {
+                    self.tools.open(crate::tools::Win::Angle);
+                }
+                if item(ui, "Magnetic inclination", "", true) {
+                    self.tools.open(crate::tools::Win::Inclination);
+                }
+                if item(ui, "VGP calculator", "", true) {
+                    self.tools.open(crate::tools::Win::Vgp);
+                }
+                ui.separator();
+                if item(ui, "Remanence anisotropy (AIRM / AARM)", "", true) {
+                    self.mode = Mode::Aniso;
+                }
+            });
+            ui.menu_button("Auxiliary", |ui| {
+                if item(ui, "Settings", "F12", true) {
+                    self.tools.settings = Some(self.prefs.clone());
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if item(ui, "About ARM Studio", "", true) {
+                    self.tools.open(crate::tools::Win::About);
+                }
+                ui.separator();
+                if ui.checkbox(&mut self.prefs.update_check, "Look for a new version at start").on_hover_text("When on, the program asks github.com once at start whether a newer release exists (nothing about you or your data is sent). The result is shown at the top right.").changed() {
+                    self.prefs.save();
+                }
+            });
+            ui.add_space(24.0);
+            for (m, l) in [(Mode::Preview, "Preview"), (Mode::Browser, "Browser"), (Mode::Group, "Group statistics"), (Mode::Aniso, "Anisotropy")] {
+                if m == Mode::Preview && self.pv_specs.is_empty() {
+                    continue;
+                }
+                if ui.add(egui::Button::selectable(self.mode == m, l)).clicked() {
+                    self.mode = m;
+                    self.specimen_changed();
+                }
+            }
+            self.update_indicator(ui);
+        });
+    }
+
+    fn info_bar(&self, ui: &mut Ui) {
+        let Some(sp) = self.cur_spec() else {
+            ui.label(RichText::new(match self.mode {
+                Mode::Browser => "Choose a folder on the left: specimen files (.rs3) open here, JR6 files of an AIRM / AARM run on the Anisotropy page.",
+                Mode::Preview => "No specimens.",
+                _ => "",
+            }).weak());
+            return;
+        };
+        let o = &sp.header.orient;
+        let pair = |p: Option<(f64, f64)>| p.map(|(a, b)| format!("{}/{}", trim_num(a), trim_num(b))).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let sepa = |ui: &mut Ui| {
+                ui.separator();
+            };
+            ui.label(format!("Name: {}", sp.header.name));
+            sepa(ui);
+            ui.label(sp.demag.label());
+            sepa(ui);
+            ui.label(format!("Records: {} ({}+{})", sp.records.len(), sp.n_demag(), sp.n_analyses()));
+            sepa(ui);
+            ui.label(format!("Specimen orientation: {}", pair(o.spec)));
+            sepa(ui);
+            ui.label(format!("Bedding: {}", pair(o.bedding)));
+            sepa(ui);
+            ui.label(format!("Fold axis: {}", pair(o.fold)));
+            sepa(ui);
+            let p = o.params.p;
+            ui.label(format!("Orientation parameters: {} {} {} {}", p[0], p[1], p[2], p[3]));
+        });
+    }
+
+    fn coord_selector(&mut self, ui: &mut Ui) {
+        let avail: Vec<bool> = match self.cur_spec() {
+            Some(sp) => Coord::ALL.iter().map(|&c| sp.header.orient.available(c)).collect(),
+            None => vec![true, false, false, false],
+        };
+        let eff = self.cur_spec().map(|s| self.eff_coord(s)).unwrap_or(self.coord);
+        ui.label(RichText::new("Coordinates").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (k, c) in Coord::ALL.iter().enumerate() {
+                let r = ui.add_enabled(avail[k], egui::Button::selectable(eff == *c, c.label())).on_hover_text(c.long());
+                if r.clicked() {
+                    self.coord = *c;
+                    self.zoom = None;
+                }
+            }
+        });
+    }
+
+    fn records_list(&mut self, ui: &mut Ui) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let hdr = ui.add(egui::Label::new(RichText::new("#    State").monospace().strong()).sense(Sense::click())).on_hover_text("Click here to deselect all records");
+        if hdr.clicked() {
+            self.sel = vec![false; sp.records.len()];
+            self.lim = (None, None);
+            self.reset_analysis();
+            self.update_lim_text();
+        }
+        let mut clicked: Option<(usize, egui::Modifiers)> = None;
+        egui::ScrollArea::vertical().id_salt("records").auto_shrink([false, false]).show(ui, |ui| {
+            for (i, r) in sp.records.iter().enumerate() {
+                let s = self.sel.get(i).copied().unwrap_or(false);
+                let mut t = RichText::new(format!("{:<4} {}", i + 1, state_label(&sp, r))).monospace();
+                if !r.kind.is_demag() {
+                    t = t.color(self.pal().saved);
+                }
+                let resp = ui.add(egui::Button::selectable(s, t).min_size(Vec2::new(ui.available_width(), 0.0)));
+                if resp.clicked() {
+                    clicked = Some((i, ui.input(|i| i.modifiers)));
+                }
+            }
+        });
+        if let Some((i, m)) = clicked {
+            self.click_record(i, m);
+        }
+    }
+
+    pub fn ui_root(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.up.poll();
+        if !self.update_started {
+            self.update_started = true;
+            crate::update::clean_leftovers();
+            if self.prefs.update_check && std::env::var_os("ARM_STUDIO_NO_UPDATE_CHECK").is_none() && std::env::var_os("ARM_STUDIO_SCRIPT").is_none() {
+                self.up.check(&ctx, false);
+            }
+        }
+        self.shortcuts(&ctx);
+        egui::Panel::top("menubar").show(ui, |ui| self.menubar(ui));
+        if matches!(self.mode, Mode::Preview | Mode::Browser) {
+            egui::Panel::bottom("infobar").show(ui, |ui| self.info_bar(ui));
+        }
+        match self.mode {
+            Mode::Preview => self.preview_page(ui),
+            Mode::Browser => self.browser_page(ui),
+            Mode::Group => {
+                let pal = self.pal();
+                let r = crate::group::page(&mut self.group, ui, &mut self.prefs, &pal);
+                self.shot_rect = r;
+            }
+            Mode::Aniso => {
+                let pal = self.pal();
+                let r = crate::aniso_ui::page(&mut self.aniso, ui, &mut self.prefs, &pal);
+                self.shot_rect = r;
+            }
+        }
+        let pal = self.pal();
+        crate::tools::windows(self, &ctx, &pal);
+        self.messages(&ctx);
+        self.update_window(&ctx);
+        self.handle_shot(&ctx);
+        crate::script::step(self, &ctx);
+        // remember settings and window size
+        let size = ctx.content_rect().size();
+        let sz = [size.x.round(), size.y.round()];
+        if self.last_size != Some(sz) {
+            self.last_size = Some(sz);
+            self.prefs.win = Some(sz);
+        }
+        if self.prefs != self.prefs_saved && !ctx.input(|i| i.pointer.any_down()) {
+            self.prefs.save();
+            self.prefs_saved = self.prefs.clone();
+        }
+    }
+
+    fn messages(&mut self, ctx: &egui::Context) {
+        if let Some(msg) = self.info.clone() {
+            let mut close = false;
+            let mut browse = false;
+            egui::Window::new("ARM Studio").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui.label(&msg);
+                ui.add_space(6.0);
+                if self.confirm_browse.is_some() {
+                    ui.label("Do you want to browse through the saved files?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Yes").clicked() {
+                            browse = true;
+                        }
+                        if ui.button("No").clicked() {
+                            close = true;
+                        }
+                    });
+                } else if ui.button("OK").clicked() {
+                    close = true;
+                }
+            });
+            if browse {
+                if let Some(d) = self.confirm_browse.take() {
+                    self.set_browser_dir(d);
+                    self.mode = Mode::Browser;
+                    if !self.br_files.is_empty() {
+                        self.select_file(0);
+                    }
+                }
+                self.info = None;
+            }
+            if close {
+                self.info = None;
+                self.confirm_browse = None;
+            }
+        }
+    }
+
+    fn handle_shot(&mut self, ctx: &egui::Context) {
+        if let Some(kind) = self.shot.take() {
+            if let Some(r) = self.shot_rect {
+                let slot = self.shot_slot.clone();
+                let c2 = ctx.clone();
+                ctx.request_screenshot(move |img| {
+                    *slot.lock().unwrap() = Some(img);
+                    c2.request_repaint();
+                });
+                self.shot_pending = Some((kind, r, ctx.pixels_per_point()));
+            }
+        }
+        let img = self.shot_slot.lock().unwrap().take();
+        if let (Some(img), Some((kind, r, ppp))) = (img, self.shot_pending.take()) {
+            let x0 = (r.left() * ppp).max(0.0) as usize;
+            let y0 = (r.top() * ppp).max(0.0) as usize;
+            let x1 = ((r.right() * ppp) as usize).min(img.size[0]);
+            let y1 = ((r.bottom() * ppp) as usize).min(img.size[1]);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let w = x1 - x0;
+            let h = y1 - y0;
+            let mut px = Vec::with_capacity(w * h);
+            for y in y0..y1 {
+                px.extend_from_slice(&img.pixels[y * img.size[0] + x0..y * img.size[0] + x1]);
+            }
+            let ci = egui::ColorImage::new([w, h], px);
+            match kind {
+                Shot::Copy => ctx.copy_image(ci),
+                Shot::Export => {
+                    let name = self.cur_spec().map(|s| file_stem_for(&s.header.name)).unwrap_or_else(|| "arm-studio".into());
+                    let mut dlg = crate::fdialog::FileDialog::new().set_title("Export graphics").add_filter("PNG image (*.png)", &["png"]).set_file_name(format!("{name}_{}.png", self.tab.label().replace(' ', "_")));
+                    if let Some(d) = self.prefs.out_dir.clone() {
+                        dlg = dlg.set_directory(d);
+                    }
+                    if let Some(p) = dlg.save_file() {
+                        let mut buf = image::RgbaImage::new(w as u32, h as u32);
+                        for (i, c) in ci.pixels.iter().enumerate() {
+                            let [r, g, b, a] = c.to_srgba_unmultiplied();
+                            buf.put_pixel((i % w) as u32, (i / w) as u32, image::Rgba([r, g, b, a]));
+                        }
+                        if let Err(e) = buf.save(&p) {
+                            self.info = Some(format!("{}: {e}", p.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ pages
+
+    fn preview_page(&mut self, ui: &mut Ui) {
+        egui::Panel::left("pv_specs").resizable(true).default_size(170.0).min_size(120.0).show(ui, |ui| {
+            ui.label(RichText::new("Specimens").strong());
+            let h = ui.available_height() - 40.0;
+            let mut pick = None;
+            egui::ScrollArea::vertical().max_height(h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                for (i, s) in self.pv_specs.iter().enumerate() {
+                    if ui.add(egui::Button::selectable(i == self.pv_cur, RichText::new(&s.header.name).monospace()).min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = pick {
+                self.pv_cur = i;
+                self.specimen_changed();
+            }
+            ui.add_space(4.0);
+            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Make specimen file(s)")).on_hover_text("Write one .rs3 file per specimen into a folder you choose").clicked() {
+                self.make_specimen_files();
+            }
+        });
+        egui::Panel::right("pv_right").resizable(true).default_size(190.0).min_size(150.0).show(ui, |ui| {
+            self.coord_selector(ui);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Records").strong());
+            let h = ui.available_height() - 76.0;
+            ui.allocate_ui(Vec2::new(ui.available_width(), h.max(60.0)), |ui| self.records_list(ui));
+            ui.add_space(4.0);
+            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Import geological data")).clicked() {
+                self.import_ged_all();
+            }
+            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Import susceptibility")).clicked() {
+                self.import_susceptibility(true);
+            }
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            self.shot_rect = Some(rect);
+            self.overview(ui, rect, true);
+        });
+    }
+
+    fn browser_page(&mut self, ui: &mut Ui) {
+        if self.prefs.browser_open {
+            let r = egui::Panel::left("br_files").resizable(true).default_size(self.prefs.browser_w).min_size(150.0).max_size(480.0).show(ui, |ui| self.file_browser(ui));
+            let w = r.response.rect.width().round();
+            if (w - self.prefs.browser_w).abs() > 1.0 {
+                self.prefs.browser_w = w;
+            }
+        } else {
+            egui::Panel::left("br_strip").resizable(false).exact_size(26.0).show(ui, |ui| {
+                if ui.button("»").on_hover_text("Show the file browser").clicked() {
+                    self.prefs.browser_open = true;
+                }
+            });
+        }
+        egui::Panel::right("br_right").resizable(true).default_size(180.0).min_size(140.0).show(ui, |ui| {
+            self.coord_selector(ui);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Records").strong());
+            self.records_list(ui);
+        });
+        egui::Panel::bottom("tabs").show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for t in Tab::ALL {
+                    if ui.add(egui::Button::selectable(self.tab == t, t.label())).clicked() {
+                        self.tab = t;
+                    }
+                }
+            });
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
+            if self.br_spec.is_none() {
+                let msg = self.br_error.clone().unwrap_or_else(|| {
+                    if self.br_files.is_empty() {
+                        "No specimen files (.rs3) or JR6 files in this folder. Choose another folder on the left.".into()
+                    } else {
+                        "Click on a file on the left to open it.".into()
+                    }
+                });
+                ui.centered_and_justified(|ui| ui.label(RichText::new(msg).weak()));
+                return;
+            }
+            let rect = ui.available_rect_before_wrap();
+            self.shot_rect = Some(rect);
+            match self.tab {
+                Tab::Overview => self.overview(ui, rect, false),
+                Tab::Module => self.module_tab(ui, rect),
+                Tab::Xyz => self.xyz_tab(ui, rect),
+                Tab::Pca => self.pca_tab(ui, rect),
+                Tab::Great => self.gc_tab(ui, rect),
+                Tab::Edit => crate::tools::edit_tab(self, ui),
+            }
+        });
+    }
+
+    fn file_browser(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Folder").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("«").on_hover_text("Hide the file browser").clicked() {
+                    self.prefs.browser_open = false;
+                }
+                if ui.small_button("Choose ...").clicked() {
+                    let mut d = crate::fdialog::FileDialog::new().set_title("Folder of specimen files");
+                    if let Some(x) = self.br_dir.clone() {
+                        d = d.set_directory(x);
+                    }
+                    if let Some(p) = d.pick_folder() {
+                        self.set_browser_dir(p);
+                    }
+                }
+            });
+        });
+        let dir = self.br_dir.clone();
+        if let Some(d) = &dir {
+            ui.label(RichText::new(d.display().to_string()).small().weak());
+        }
+        let mut go: Option<PathBuf> = None;
+        let h = (ui.available_height() * 0.32).max(80.0);
+        egui::ScrollArea::vertical().id_salt("dirs").max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+            if let Some(p) = dir.as_ref().and_then(|d| d.parent()) {
+                if ui.add(egui::Button::selectable(false, "⏶ ..").min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
+                    go = Some(p.to_path_buf());
+                }
+            }
+            for s in &self.br_subdirs {
+                let n = s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if ui.add(egui::Button::selectable(false, format!("🗀 {n}")).min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
+                    go = Some(s.clone());
+                }
+            }
+        });
+        if let Some(g) = go {
+            self.set_browser_dir(g);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Data files (n={})", self.br_files.len())).strong());
+            info_icon(ui, "Specimen files (.rs3) open here with the demagnetization views. JR6 files of a remanence anisotropy run (AIRM / AARM, steps named by Rema6 directions) open on the Anisotropy page, together with the AMS file of the same core when it is found (core_samples_AMS/<core>_AMS/). Other JR6 files open in Preview.");
+        });
+        let mut pick = None;
+        let h = ui.available_height() - 36.0;
+        egui::ScrollArea::vertical().id_salt("files").max_height(h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+            for (i, f) in self.br_files.iter().enumerate() {
+                let n = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let r = ui.add(egui::Button::selectable(self.br_cur == Some(i), RichText::new(n).monospace()).min_size(Vec2::new(ui.available_width(), 0.0)));
+                if r.clicked() {
+                    pick = Some(i);
+                }
+                if self.br_cur == Some(i) && self.scroll_to_cur() {
+                    r.scroll_to_me(None);
+                }
+            }
+        });
+        if let Some(i) = pick {
+            if self.edit_dirty {
+                self.info = Some("The edited data of this specimen were not saved (Edit data > Save).".into());
+            }
+            self.select_file(i);
+        }
+        if ui.add_sized([ui.available_width(), 26.0], egui::Button::new("Refresh file list")).clicked() {
+            self.refresh_file_list();
+        }
+    }
+
+    fn scroll_to_cur(&self) -> bool {
+        false
+    }
+
+    // ------------------------------------------------------------ drawing helpers
+
+    /// Demagnetization vectors and their selection in the current coordinate system.
+    fn demag_data(&self, sp: &Specimen, c: Coord) -> (Vec<usize>, Vec<V3>, Vec<bool>) {
+        let d = sp.demag_indices();
+        let v: Vec<V3> = d.iter().map(|&i| sp.vec_in(i, c).unwrap_or(sp.records[i].vector())).collect();
+        let s: Vec<bool> = d.iter().map(|&i| self.sel.get(i).copied().unwrap_or(false)).collect();
+        (d, v, s)
+    }
+
+    fn frame_rect(&self, ui: &Ui, r: Rect) {
+        let pal = self.pal();
+        ui.painter().rect(r, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+    }
+
+    /// Spherical projection of the demagnetization path with analyses on top.
+    fn net_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool) {
+        let pal = self.pal();
+        self.frame_rect(ui, rect);
+        let p = ui.painter_at(rect);
+        let net = plots::Net::in_rect(rect, self.prefs.proj);
+        let geo = c != Coord::Spec;
+        net.frame(&p, &pal, if geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
+        plots::text_bold(&p, rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, c.plot_title(), 12.5, pal.fg);
+        plots::text(&p, rect.left_top() + Vec2::new(10.0, 28.0), Align2::LEFT_TOP, self.prefs.proj.label(), 11.5, pal.weak);
+        plots::hemisphere_legend(&p, rect, &pal);
+        let (_, v, s) = self.demag_data(sp, c);
+        net.path(&p, &v, pal.weak);
+        if show_saved {
+            for (i, r) in sp.records.iter().enumerate() {
+                if r.kind.is_demag() {
+                    continue;
+                }
+                let Some(d) = sp.dir_in(i, c) else { continue };
+                if r.kind == Kind::GreatCircle {
+                    net.great_circle(&p, d, pal.saved, 1.4);
+                    let (q, down) = net.pos(d);
+                    plots::marker(&p, q, 4.5, Marker::Square, pal.saved, down, pal.bg);
+                } else {
+                    net.small_circle(&p, d, r.prec, pal.saved, 1.2);
+                    let (q, down) = net.pos(d);
+                    plots::marker(&p, q, 4.8, Marker::Square, pal.saved, down, pal.bg);
+                }
+            }
+        }
+        for (k, d) in v.iter().enumerate() {
+            let (q, down) = net.pos(*d);
+            let col = if s[k] { pal.sel } else if geo { pal.horiz } else { pal.data };
+            plots::marker(&p, q, 3.6, Marker::Circle, col, down, pal.bg);
+            if k == 0 {
+                plots::cross(&p, q, 9.0, col);
+            }
+        }
+        let m = sp.header.orient.matrix(c).unwrap_or(I3);
+        if let Some(f) = self.pca_result() {
+            let d = mat_vec(&m, f.dir);
+            net.small_circle(&p, d, f.mad, pal.fit, 1.6);
+            let (q, down) = net.pos(d);
+            plots::marker(&p, q, 5.0, Marker::Square, pal.fit, down, pal.bg);
+        }
+        if gc_view || show_saved {
+            match self.gc {
+                Some(GcResult::Plane(g)) => {
+                    let d = mat_vec(&m, g.pole);
+                    net.great_circle(&p, d, pal.fit, 1.8);
+                    let (q, down) = net.pos(d);
+                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg);
+                }
+                Some(GcResult::Mean(f)) => {
+                    let d = mat_vec(&m, f.dir);
+                    net.small_circle(&p, d, f.a95, pal.fit, 1.6);
+                    let (q, down) = net.pos(d);
+                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg);
+                    plots::cross(&p, q, 9.0, pal.fit);
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn zijd_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, zoomable: bool) {
+        let pal = self.pal();
+        self.frame_rect(ui, rect);
+        let (_, v, s) = self.demag_data(sp, c);
+        let m = sp.header.orient.matrix(c).unwrap_or(I3);
+        let line = self.pca_result().map(|f| {
+            let pts: Vec<V3> = self.limit_points().iter().map(|x| mat_vec(&m, *x)).collect();
+            let cen = mat_vec(&m, f.centre);
+            let d = mat_vec(&m, f.dir);
+            let mut lo = 0.0f64;
+            let mut hi = 0.0f64;
+            for q in pts.iter().chain(std::iter::once(&[0.0; 3])) {
+                let t = dot(sub(*q, cen), d);
+                if Anchor::from_boxes(self.include_origin, self.anchor_last) == Anchor::Free && q == &[0.0; 3] {
+                    continue;
+                }
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+            (cen, d, lo, hi)
+        });
+        let data = plots::ZijdData { vecs: &v, selected: &s, line, unit: &sp.m_unit, geo: c != Coord::Spec };
+        let p = ui.painter_at(rect);
+        let map = plots::zijderveld(&p, rect, &pal, self.prefs.zijd, &data, if zoomable { self.zoom } else { None });
+        if zoomable {
+            let resp = ui.interact(rect, ui.scope_id().with("zijd_zoom"), Sense::click_and_drag()).on_hover_text("Drag a rectangle to zoom; Click on diagram to restore full view");
+            if resp.drag_started() {
+                self.zoom_drag = ui.input(|i| i.pointer.press_origin());
+            }
+            if let (Some(a), Some(b)) = (self.zoom_drag, resp.interact_pointer_pos()) {
+                if resp.dragged() {
+                    p.rect_stroke(Rect::from_two_pos(a, b), 0.0, Stroke::new(1.0, pal.fg), egui::StrokeKind::Middle);
+                }
+            }
+            if resp.drag_stopped() {
+                if let (Some(a), Some(b)) = (self.zoom_drag.take(), resp.interact_pointer_pos()) {
+                    if (a - b).length() > 8.0 {
+                        let (x0, y0) = map.inv(a);
+                        let (x1, y1) = map.inv(b);
+                        self.zoom = Some([x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)]);
+                    }
+                }
+            } else if resp.clicked() {
+                self.zoom = None;
+            }
+        }
+    }
+
+    /// Steps on the x axis: their values, or their order when a step has no number.
+    fn x_axis(&self, sp: &Specimen, d: &[usize]) -> (Vec<f64>, Option<Vec<String>>) {
+        let vals: Vec<Option<f64>> = d.iter().map(|&i| sp.records[i].value()).collect();
+        let distinct = {
+            let mut v: Vec<f64> = vals.iter().flatten().copied().filter(|x| x.is_finite()).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v.windows(2).all(|w| w[0] < w[1])
+        };
+        let all_letters = d.iter().all(|&i| sp.records[i].kind == Kind::Nrm || sp.records[i].state.parse::<f64>().is_ok());
+        if vals.iter().all(|v| v.is_some()) && distinct && all_letters {
+            (vals.iter().map(|v| v.unwrap()).collect(), None)
+        } else {
+            ((0..d.len()).map(|k| k as f64).collect(), Some(d.iter().map(|&i| state_label(sp, &sp.records[i])).collect()))
+        }
+    }
+
+    fn module_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show: [bool; 5], title: bool) -> Option<plots::Map> {
+        let pal = self.pal();
+        self.frame_rect(ui, rect);
+        let (d, v, s) = self.demag_data(sp, c);
+        if d.is_empty() {
+            return None;
+        }
+        let (xs, names) = self.x_axis(sp, &d);
+        let mmax = v.iter().map(|x| norm(*x)).fold(0.0, f64::max).max(1e-300);
+        let m: Vec<(f64, f64)> = xs.iter().zip(&v).map(|(x, q)| (*x, norm(*q) / mmax)).collect();
+        let comp = |k: usize| -> Vec<(f64, f64)> { xs.iter().zip(&v).map(|(x, q)| (*x, q[k] / mmax)).collect() };
+        let ks: Vec<Option<f64>> = d.iter().map(|&i| sp.records[i].k).collect();
+        let kmax = ks.iter().flatten().fold(0.0f64, |a, b| a.max(b.abs()));
+        let kpts: Vec<(f64, f64)> = xs.iter().zip(&ks).filter_map(|(x, k)| k.map(|k| (*x, if kmax > 0.0 { k / kmax } else { 0.0 }))).collect();
+        let any_comp = show[1] || show[2] || show[3];
+        let mut series = vec![];
+        let (cx, cy, cz) = (comp(0), comp(1), comp(2));
+        if show[4] && !kpts.is_empty() {
+            series.push(plots::Series { pts: &kpts, color: pal.weak, line: pal.grid, marker: Marker::Circle, filled: false, selected: None });
+        }
+        if show[1] {
+            series.push(plots::Series { pts: &cx, color: pal.mx, line: pal.mx, marker: Marker::Square, filled: true, selected: None });
+        }
+        if show[2] {
+            series.push(plots::Series { pts: &cy, color: pal.my, line: pal.my, marker: Marker::Triangle, filled: true, selected: None });
+        }
+        if show[3] {
+            series.push(plots::Series { pts: &cz, color: pal.mz, line: pal.mz, marker: Marker::Circle, filled: true, selected: None });
+        }
+        if show[0] {
+            series.push(plots::Series { pts: &m, color: pal.data, line: pal.weak, marker: Marker::Circle, filled: true, selected: Some(&s) });
+        }
+        let t = format!("Mmax= {} {}", arm_core::vbfmt::eng3(mmax), sp.m_unit);
+        let conf = plots::XyConf {
+            x_label: sp.step_unit.trim(),
+            y_label: if show[4] && !kpts.is_empty() { "M/Mmax (K/Kmax)" } else { "M/Mmax" },
+            title: if title { &t } else { "" },
+            y_range: Some(if any_comp { (-1.0, 1.0) } else { (0.0, 1.0) }),
+            x_range: None,
+            x_names: names.as_deref(),
+            dashed_grid: !any_comp,
+        };
+        let p = ui.painter_at(rect);
+        Some(plots::xy_plot(&p, rect, &pal, &conf, &series))
+    }
+
+    fn susc_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord) {
+        let pal = self.pal();
+        self.frame_rect(ui, rect);
+        let resp = ui.interact(rect, ui.scope_id().with("susc"), Sense::click());
+        if self.show_table {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
+            child.label(RichText::new("Double-click here to display Susceptibility plot").small().weak());
+            egui::ScrollArea::both().id_salt("demag_table").show(&mut child, |ui| {
+                egui::Grid::new("dtab").striped(true).num_columns(7).show(ui, |ui| {
+                    for h in ["#", "State", &format!("M[{}]", sp.m_unit), "Dec", "Inc", "Prec", &format!("K[{}]", sp.k_unit)] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for (i, r) in sp.records.iter().enumerate() {
+                        let (d, inc) = fmt_di(sp.dir_in(i, c));
+                        ui.label(format!("{}", i + 1));
+                        ui.label(state_label(sp, r));
+                        ui.label(arm_core::vbfmt::vb_single(r.m));
+                        ui.label(d);
+                        ui.label(inc);
+                        ui.label(format!("{:.1}", r.prec));
+                        ui.label(r.k.map(|k| format!("{k:.1}")).unwrap_or_default());
+                        ui.end_row();
+                    }
+                });
+            });
+        } else {
+            let d = sp.demag_indices();
+            let (xs, names) = self.x_axis(sp, &d);
+            let pts: Vec<(f64, f64)> = xs.iter().zip(&d).filter_map(|(x, &i)| sp.records[i].k.map(|k| (*x, k))).collect();
+            let p = ui.painter_at(rect);
+            if pts.is_empty() {
+                plots::text(&p, rect.center(), Align2::CENTER_CENTER, "No susceptibility data available", 13.0, pal.weak);
+                plots::text(&p, rect.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, "Double click here to display demagnetization values", 11.0, pal.weak);
+            } else {
+                let kmax = pts.iter().map(|q| q.1).fold(f64::NEG_INFINITY, f64::max);
+                let sel: Vec<bool> = d.iter().filter(|&&i| sp.records[i].k.is_some()).map(|&i| self.sel.get(i).copied().unwrap_or(false)).collect();
+                let lab = format!("k [{}]", sp.k_unit);
+                let conf = plots::XyConf { x_label: sp.step_unit.trim(), y_label: &lab, title: "", y_range: Some((0.0, kmax * 1.05)), x_range: None, x_names: names.as_deref(), dashed_grid: false };
+                plots::xy_plot(&p, rect, &pal, &conf, &[plots::Series { pts: &pts, color: pal.data, line: pal.weak, marker: Marker::Circle, filled: true, selected: Some(&sel) }]);
+            }
+        }
+        if resp.double_clicked() {
+            self.show_table = !self.show_table;
+        }
+    }
+
+    fn overview(&mut self, ui: &mut Ui, rect: Rect, preview: bool) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        let g = 4.0;
+        let w = (rect.width() - g) / 2.0;
+        let h = (rect.height() - g) / 2.0;
+        let r00 = Rect::from_min_size(rect.min, Vec2::new(w, h));
+        let r01 = Rect::from_min_size(rect.min + Vec2::new(w + g, 0.0), Vec2::new(w, h));
+        let r10 = Rect::from_min_size(rect.min + Vec2::new(0.0, h + g), Vec2::new(w, h));
+        let r11 = Rect::from_min_size(rect.min + Vec2::new(w + g, h + g), Vec2::new(w, h));
+        self.net_plot(ui, r00, &sp, c, true, false);
+        self.zijd_plot(ui, r01, &sp, c, false);
+        let show = if preview && self.preview_mxyz { [true, true, true, true, false] } else { [true, false, false, false, false] };
+        self.module_plot(ui, r10, &sp, c, show, true);
+        if preview {
+            // the M / MXYZ switch of the Preview window
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(r10.right() - 120.0, r10.top() + 4.0), Vec2::new(116.0, 22.0))));
+            child.horizontal(|ui| {
+                ui.radio_value(&mut self.preview_mxyz, false, "M");
+                ui.radio_value(&mut self.preview_mxyz, true, "MXYZ");
+            });
+        }
+        self.susc_plot(ui, r11, &sp, c);
+    }
+
+    fn module_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        let params_h = 136.0;
+        let bar_h = 24.0;
+        let plot = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - params_h - bar_h - 8.0));
+        let map = self.module_plot(ui, plot, &sp, c, self.module_show, false);
+        let pal = self.pal();
+        // check boxes in the upper right corner
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(plot.right() - 260.0, plot.top() + 4.0), Vec2::new(256.0, 22.0))));
+        child.horizontal(|ui| {
+            for (k, (l, col)) in [("M", pal.data), ("Mx", pal.mx), ("My", pal.my), ("Mz", pal.mz), ("K", pal.weak)].iter().enumerate() {
+                ui.checkbox(&mut self.module_show[k], RichText::new(*l).color(*col));
+            }
+        });
+        // cursor read-out
+        let (d, v, _) = self.demag_data(&sp, c);
+        let resp = ui.interact(plot, ui.scope_id().with("module_cursor"), Sense::click()).on_hover_text("Move mouse over to read absolute values, hit the left mouse button to enlarge cursor cross hair");
+        if resp.clicked() {
+            self.big_cross = !self.big_cross;
+        }
+        let bar = Rect::from_min_size(Pos2::new(rect.left(), plot.bottom() + 4.0), Vec2::new(rect.width(), bar_h));
+        ui.painter().rect_filled(bar, 3.0, Color32::from_rgb(0x0b, 0x0d, 0x10));
+        let mo = v.first().map(|x| norm(*x)).unwrap_or(0.0);
+        let mmax = v.iter().map(|x| norm(*x)).fold(0.0, f64::max);
+        let ko = d.first().and_then(|&i| sp.records[i].k);
+        let kmax = d.iter().filter_map(|&i| sp.records[i].k).fold(0.0f64, f64::max);
+        if let (Some(m), Some(pos)) = (map, resp.hover_pos()) {
+            let (x, y) = m.inv(pos);
+            let st = Stroke::new(1.0, pal.weak);
+            if self.big_cross {
+                ui.painter().line_segment([Pos2::new(m.rect.left(), pos.y), Pos2::new(m.rect.right(), pos.y)], st);
+                ui.painter().line_segment([Pos2::new(pos.x, m.rect.top()), Pos2::new(pos.x, m.rect.bottom())], st);
+            } else {
+                plots::cross(ui.painter(), pos, 8.0, pal.weak);
+            }
+            let green = Color32::from_rgb(0x4c, 0xe0, 0x6a);
+            let ks = if kmax > 0.0 { format!("K= {:.1} {}    K/Ko= {}", y * kmax, sp.k_unit, ko.map(|k| format!("{:.3}", y * kmax / k)).unwrap_or("N/A".into())) } else { String::new() };
+            let s = format!("{:.1} {}      M= {} {}      M/Mo= {:.3}      {ks}", x, sp.step_unit, arm_core::vbfmt::sci2(y * mmax), sp.m_unit, if mo > 0.0 { y * mmax / mo } else { 0.0 });
+            plots::text(ui.painter(), bar.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, s, 13.0, green);
+        }
+        // demagnetization parameters
+        let steps: Vec<(f64, f64, f64, Option<f64>)> = d.iter().zip(&v).map(|(&i, q)| (sp.records[i].value().unwrap_or(f64::NAN), norm(*q), q[0], sp.records[i].k)).collect();
+        let last = d.last().map(|&i| sp.records[i].state.clone()).unwrap_or_default();
+        let fr = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom() + 4.0), rect.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(fr));
+        egui::Frame::group(child.style()).show(&mut child, |ui| {
+            ui.set_min_size(fr.size() - Vec2::splat(14.0));
+            ui.label(RichText::new("Demagnetization parameters").strong());
+            let Some(dp) = stats::demag_params(&steps, &last) else { return };
+            let u = &sp.m_unit;
+            let su = sp.step_unit.trim();
+            let e = arm_core::vbfmt::eng3;
+            let na = |x: Option<f64>| x.filter(|v| v.is_finite()).map(|v| format!("{v:.1} {su}")).unwrap_or("N/A".into());
+            let kk = |x: Option<f64>| x.map(|v| format!("{v:.0} {}", sp.k_unit)).unwrap_or("N/A".into());
+            egui::Grid::new("dparams").num_columns(4).spacing([40.0, 3.0]).show(ui, |ui| {
+                ui.label(format!("Mo= {} {u}", e(dp.mo)));
+                ui.label("");
+                ui.label("");
+                ui.label("");
+                ui.end_row();
+                let red = dp.mmax / dp.mo > 1.0;
+                ui.label(format!("Mmax= {} {u}", e(dp.mmax)));
+                ui.label(RichText::new(format!("Mmax/Mo= {:.3}", dp.mmax / dp.mo)).color(if red { pal.sel } else { ui.visuals().text_color() }));
+                ui.label(format!("M(50%)= {}", na(dp.m50)));
+                ui.label(format!("Ko= {}", kk(dp.ko)));
+                ui.end_row();
+                ui.label(format!("Mmin= {} {u}", e(dp.mmin)));
+                ui.label(format!("Mmin/Mo= {:.3}", dp.mmin / dp.mo));
+                ui.label(format!("M(10%)= {}", na(dp.m10)));
+                ui.label(format!("Kmax= {}", kk(dp.kmax)));
+                ui.end_row();
+                ui.label(format!("M{}= {} {u}", dp.last_state, e(dp.mx)));
+                ui.label(format!("M{}/Mo= {:.3}", dp.last_state, dp.mx / dp.mo));
+                ui.label(format!("Mx(0%)= {}", na(dp.mx0)));
+                ui.label(match (dp.ko, dp.kmax) {
+                    (Some(a), Some(b)) if a != 0.0 => format!("Kmax/Ko= {:.3}", b / a),
+                    _ => "Kmax/Ko= N/A".into(),
+                });
+                ui.end_row();
+            });
+        });
+    }
+
+    fn xyz_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        let geo = c != Coord::Spec;
+        let (_, v, s) = self.demag_data(&sp, c);
+        let g = 4.0;
+        let w = (rect.width() - g) / 2.0;
+        let h = (rect.height() - g - 26.0) / 2.0;
+        let r00 = Rect::from_min_size(rect.min, Vec2::new(w, h));
+        let r01 = Rect::from_min_size(rect.min + Vec2::new(w + g, 0.0), Vec2::new(w, h));
+        let r10 = Rect::from_min_size(rect.min + Vec2::new(0.0, h + g), Vec2::new(w, h));
+        let r11 = Rect::from_min_size(rect.min + Vec2::new(w + g, h + g), Vec2::new(w, h));
+        let pal = self.pal();
+        let a = self.xyz_angle;
+        let right = from_di(a - 90.0, 0.0);
+        let unit = sp.m_unit.clone();
+        let l = |g1: &'static str, s1: &'static str| if geo { g1 } else { s1 };
+        let views: [(Rect, &str, Vec<(f64, f64)>, [String; 4], Color32); 4] = [
+            (r00, "FRONT VIEW", v.iter().map(|q| (q[1], -q[2])).collect(), [l("E", "+Y").into(), l("W", "-Y").into(), l("Up", "-Z").into(), l("Down", "+Z").into()], pal.vert),
+            (r01, "SIDE VIEW", v.iter().map(|q| (-q[0], -q[2])).collect(), [l("S", "-X").into(), l("N", "+X").into(), l("Up", "-Z").into(), l("Down", "+Z").into()], pal.vert),
+            (r10, "TOP VIEW", v.iter().map(|q| (q[1], q[0])).collect(), [l("E", "+Y").into(), l("W", "-Y").into(), l("N", "+X").into(), l("S", "-X").into()], pal.horiz),
+            (
+                r11,
+                "",
+                v.iter().map(|q| (dot(*q, right), -q[2])).collect(),
+                [format!("{:.0}", wrap360(a - 90.0)), format!("{:.0}", wrap360(a + 90.0)), "Up".into(), "Down".into()],
+                pal.vert,
+            ),
+        ];
+        for (r, title, pts, labels, col) in views.iter() {
+            self.frame_rect(ui, *r);
+            let p = ui.painter_at(*r);
+            proj_plot(&p, *r, &pal, pts, &s, labels, *col, &unit);
+            if !title.is_empty() {
+                plots::text_bold(&p, Pos2::new(r.center().x, r.top() + 4.0), Align2::CENTER_TOP, *title, 12.0, pal.fg);
+            } else {
+                plots::text_bold(&p, Pos2::new(r.center().x, r.top() + 4.0), Align2::CENTER_TOP, format!("{a:.0}"), 13.0, pal.fg);
+            }
+        }
+        // the direction-of-view arrow in the top view
+        {
+            let p = ui.painter_at(r10);
+            let c0 = Pos2::new(r10.left() + 50.0, r10.bottom() - 60.0);
+            let dv = from_di(a, 0.0);
+            let tip = c0 + Vec2::new(dv[1] as f32, -dv[0] as f32) * 28.0;
+            let tail = c0 - Vec2::new(dv[1] as f32, -dv[0] as f32) * 28.0;
+            p.arrow(tail, tip - tail, Stroke::new(4.0, Color32::from_rgb(0xf0, 0xd0, 0x20)));
+        }
+        let sl = Rect::from_min_size(Pos2::new(r11.left(), r11.bottom() + 4.0), Vec2::new(w, 22.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sl));
+        child.horizontal(|ui| {
+            ui.label("Direction of view");
+            ui.spacing_mut().slider_width = (w - 160.0).max(80.0);
+            ui.add(egui::Slider::new(&mut self.xyz_angle, 0.0..=359.0).step_by(1.0).suffix("°"));
+        });
+    }
+
+    fn limits_panel(&mut self, ui: &mut Ui, gc: bool) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let d = sp.demag_indices();
+        ui.label(RichText::new("Limits").strong());
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 8.0) / 2.0;
+            let r1 = ui.add(egui::TextEdit::singleline(&mut self.lim_text.0).desired_width(w));
+            let r2 = ui.add(egui::TextEdit::singleline(&mut self.lim_text.1).desired_width(w));
+            if r1.lost_focus() || r2.lost_focus() {
+                let find = |t: &str| d.iter().copied().find(|&i| sp.records[i].state.eq_ignore_ascii_case(t.trim()) || state_label(&sp, &sp.records[i]).eq_ignore_ascii_case(t.trim()));
+                let (a, b) = (find(&self.lim_text.0), find(&self.lim_text.1));
+                if a.is_some() || b.is_some() {
+                    self.set_limits(a, b);
+                }
+            }
+        });
+        let h = (ui.available_height() - if gc { 210.0 } else { 210.0 }).max(80.0);
+        let mut pick: Option<(bool, usize)> = None;
+        ui.horizontal_top(|ui| {
+            let w = (ui.available_width() - 8.0) / 2.0;
+            for (k, cur) in [(false, self.lim.0), (true, self.lim.1)] {
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    egui::ScrollArea::vertical().id_salt(("lim", k)).max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                        for &i in &d {
+                            if ui.add(egui::Button::selectable(cur == Some(i), RichText::new(if sp.records[i].kind == Kind::Nrm { "NRM" } else { sp.records[i].state.as_str() }).monospace()).min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
+                                pick = Some((k, i));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((second, i)) = pick {
+            if second {
+                self.set_limits(self.lim.0.or(Some(i)), Some(i));
+            } else {
+                self.set_limits(Some(i), self.lim.1.or(Some(i)));
+            }
+        }
+    }
+
+    fn pca_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        let side = 200.0;
+        let res_h = 46.0;
+        let plot = Rect::from_min_max(rect.min, Pos2::new(rect.right() - side - 6.0, rect.bottom() - res_h - 4.0));
+        self.zijd_plot(ui, plot, &sp, c, true);
+        let resr = Rect::from_min_max(Pos2::new(rect.left(), plot.bottom() + 4.0), Pos2::new(plot.right(), rect.bottom()));
+        let res = self.pca_result();
+        let m = sp.header.orient.matrix(c).unwrap_or(I3);
+        let (l1, l2) = self.limit_names();
+        let su = sp.step_unit.clone();
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(resr));
+        egui::Frame::group(child.style()).show(&mut child, |ui| {
+            ui.set_min_width(resr.width() - 14.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Principal component").strong());
+                if let Some(f) = res {
+                    let (d, i) = to_di(mat_vec(&m, f.dir));
+                    ui.label(format!("   Dec: {d:.1}°    Inc: {i:.1}°    MAD: {:.1}°    Limit1: {l1}{su}    Limit2: {l2}{su}  {}", f.mad, Anchor::from_boxes(self.include_origin, self.anchor_last).label()));
+                }
+            });
+        });
+        let sr = Rect::from_min_max(Pos2::new(plot.right() + 6.0, rect.top()), rect.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr));
+        self.limits_panel(&mut child, false);
+        let ui = &mut child;
+        let o = ui.checkbox(&mut self.include_origin, "Include ORIGIN").changed();
+        let a = ui.checkbox(&mut self.anchor_last, "Anchor to last point").changed();
+        if o || a {
+            self.pca = None;
+        }
+        let label = if self.pca.is_some() { "Reverse" } else { "Calculate" };
+        if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(label)).clicked() {
+            self.calculate_pca();
+        }
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new("Name and note").strong());
+            egui::Grid::new("pca_name").num_columns(2).show(ui, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.pca_name).desired_width(120.0));
+                ui.end_row();
+                ui.label("Note");
+                ui.add(egui::TextEdit::singleline(&mut self.pca_note).desired_width(120.0));
+                ui.end_row();
+            });
+        });
+        let can = self.pca.is_some() && self.mode == Mode::Browser;
+        if ui.add_enabled(can, egui::Button::new("Append to file").min_size(Vec2::new(ui.available_width(), 28.0))).on_hover_text("Adds the component as a new record to the specimen file").clicked() {
+            self.append_pca();
+        }
+    }
+
+    fn gc_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        let side = 200.0;
+        let res_h = 46.0;
+        let plot = Rect::from_min_max(rect.min, Pos2::new(rect.right() - side - 6.0, rect.bottom() - res_h - 4.0));
+        self.net_plot(ui, plot, &sp, c, false, true);
+        let resr = Rect::from_min_max(Pos2::new(rect.left(), plot.bottom() + 4.0), Pos2::new(plot.right(), rect.bottom()));
+        let m = sp.header.orient.matrix(c).unwrap_or(I3);
+        let (l1, l2) = self.limit_names();
+        let gcr = self.gc;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(resr));
+        egui::Frame::group(child.style()).show(&mut child, |ui| {
+            ui.set_min_width(resr.width() - 14.0);
+            ui.horizontal(|ui| match gcr {
+                Some(GcResult::Plane(g)) => {
+                    let (d, i) = to_di(mat_vec(&m, g.pole));
+                    ui.label(RichText::new("Pole to great circle").strong());
+                    ui.label(format!("   Dec: {d:.1}°    Inc: {i:.1}°    MAD: {:.1}°    Limit1: {l1}    Limit2: {l2}", g.mad));
+                }
+                Some(GcResult::Mean(f)) => {
+                    let (d, i) = to_di(mat_vec(&m, f.dir));
+                    ui.label(RichText::new("Fisher mean").strong());
+                    ui.label(format!("   Dec: {d:.1}°    Inc: {i:.1}°    a95: {:.1}°    k: {:.1}    N: {}    Limit1: {l1}    Limit2: {l2}", f.a95, f.k, f.n));
+                }
+                None => {
+                    ui.label(RichText::new("Pole to great circle").strong());
+                }
+            });
+        });
+        let sr = Rect::from_min_max(Pos2::new(plot.right() + 6.0, rect.top()), rect.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr));
+        self.limits_panel(&mut child, true);
+        let ui = &mut child;
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut self.gc_normalized, "Normalized").changed() {
+                self.gc = None;
+            }
+            info_icon(ui, "Without this box every point weighs as much as its intensity (Remasoft's default); with it all points weigh the same.");
+        });
+        if ui.checkbox(&mut self.gc_fisher, "Fisher mean").changed() {
+            self.gc = None;
+        }
+        if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Calculate")).clicked() {
+            self.calculate_gc();
+        }
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new("Name and note").strong());
+            egui::Grid::new("gc_name").num_columns(2).show(ui, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.gc_name).desired_width(120.0));
+                ui.end_row();
+                ui.label("Note");
+                ui.add(egui::TextEdit::singleline(&mut self.gc_note).desired_width(120.0));
+                ui.end_row();
+            });
+        });
+        let can = self.gc.is_some() && self.mode == Mode::Browser;
+        if ui.add_enabled(can, egui::Button::new("Append to file").min_size(Vec2::new(ui.available_width(), 28.0))).clicked() {
+            self.append_gc();
+        }
+    }
+
+    // ------------------------------------------------------------ imports into specimens
+
+    pub fn pick_ged(&mut self) -> Vec<arm_core::ged::GedFile> {
+        let mut dlg = crate::fdialog::FileDialog::new().set_title("Import geological data").add_filter("GED files (*.ged)", &["ged", "GED"]);
+        if let Some(d) = self.prefs.open_dir.clone() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(files) = dlg.pick_files() else { return vec![] };
+        let mut out = vec![];
+        for f in files {
+            match std::fs::read(&f).map(|b| arm_core::rs3::decode_text(&b)).map_err(|e| e.to_string()).and_then(|t| arm_core::ged::GedFile::parse(&t)) {
+                Ok(g) => out.push(g),
+                Err(e) => self.info = Some(format!("{}: {e}", f.display())),
+            }
+        }
+        out
+    }
+
+    /// Preview: geological data for every virtual specimen whose name starts with a GED name.
+    pub fn import_ged_all(&mut self) {
+        let geds = self.pick_ged();
+        if geds.is_empty() {
+            return;
+        }
+        let mut n = 0;
+        for sp in &mut self.pv_specs {
+            if geds.iter().any(|g| arm_core::io_extra::apply_ged(sp, g)) {
+                n += 1;
+            }
+        }
+        self.info = Some(format!("Geological data imported for {n} of {} specimens (n={n}).", self.pv_specs.len()));
+    }
+
+    pub fn import_ged_current(&mut self) {
+        let geds = self.pick_ged();
+        if geds.is_empty() {
+            return;
+        }
+        let ok = match self.cur_spec_mut() {
+            Some(sp) => geds.iter().any(|g| arm_core::io_extra::apply_ged(sp, g)),
+            None => false,
+        };
+        if ok {
+            self.edit_dirty = true;
+            self.tools.edit_cache = None;
+        } else {
+            self.info = Some("No specimen name in the geological file(s) matches the beginning of this specimen's name.".into());
+        }
+    }
+
+    pub fn import_susceptibility(&mut self, all: bool) {
+        let mut dlg = crate::fdialog::FileDialog::new().set_title("Import susceptibility (text table: specimen, state, k)").add_filter("Text tables", &["txt", "csv", "dat", "su3", "su1", "klf", "kmi"]).add_filter("All files", &["*"]);
+        if let Some(d) = self.prefs.open_dir.clone() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(files) = dlg.pick_files() else { return };
+        let mut text = String::new();
+        for f in files {
+            if let Ok(b) = std::fs::read(&f) {
+                text += &arm_core::rs3::decode_text(&b);
+                text.push('\n');
+            }
+        }
+        let mut n = 0;
+        if all {
+            for sp in &mut self.pv_specs {
+                n += arm_core::io_extra::apply_susceptibility(sp, &text);
+            }
+        } else if let Some(sp) = self.cur_spec_mut() {
+            n = arm_core::io_extra::apply_susceptibility(sp, &text);
+            self.edit_dirty = n > 0;
+            self.tools.edit_cache = None;
+        }
+        self.info = Some(format!("Susceptibility values imported: n={n} (a full match of specimen name and state is required)."));
+    }
+
+    /// Top right of the menu bar: the state of the update check; a click checks again or opens the install window.
+    fn update_indicator(&mut self, ui: &mut Ui) {
+        use crate::update::{self, State};
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let green = Color32::from_rgb(54, 160, 90);
+            let amber = Color32::from_rgb(214, 150, 40);
+            match self.up.state.clone() {
+                State::Idle => {
+                    if ui.add(egui::Button::new(RichText::new(format!("v{}  \u{2022}  check for updates", update::CURRENT)).small().weak()).frame(false)).on_hover_text("Ask github.com whether a newer version exists").clicked() {
+                        self.up.check(ui.ctx(), true);
+                    }
+                }
+                State::Checking => {
+                    ui.label(RichText::new(format!("v{}  \u{2022}  checking for updates ...", update::CURRENT)).small().weak());
+                }
+                State::UpToDate => {
+                    if ui.add(egui::Button::new(RichText::new(format!("v{}  \u{2022}  up to date", update::CURRENT)).small().weak()).frame(false)).on_hover_text("You have the newest version. Click to check again.").clicked() {
+                        self.up.check(ui.ctx(), true);
+                    }
+                }
+                State::Available(r) => {
+                    let b = egui::Button::new(RichText::new(format!("\u{2191} Update available: v{}", r.version)).strong().color(Color32::WHITE)).fill(Color32::from_rgb(47, 111, 222));
+                    if ui.add(b).on_hover_text(format!("You have v{}. Click to install v{}.", update::CURRENT, r.version)).clicked() {
+                        self.up.window = true;
+                    }
+                }
+                State::Downloading => {
+                    let (d, t) = (self.up.done.load(std::sync::atomic::Ordering::Relaxed), self.up.total.load(std::sync::atomic::Ordering::Relaxed));
+                    let pct = if t > 0 { format!(" {}%", (d * 100 / t).min(100)) } else { String::new() };
+                    ui.label(RichText::new(format!("Downloading the update ...{pct}")).small().color(amber));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
+                State::Ready(v) => {
+                    if ui.add(egui::Button::new(RichText::new(format!("v{v} installed  \u{2022}  restart")).strong().color(Color32::WHITE)).fill(green)).on_hover_text("The new version is in place. Click to restart into it.").clicked() {
+                        self.up.window = true;
+                    }
+                }
+                State::Offline(e) => {
+                    if ui.add(egui::Button::new(RichText::new(format!("v{}  \u{2022}  update check offline", update::CURRENT)).small().weak()).frame(false)).on_hover_text(format!("{e}\nClick to try again.")).clicked() {
+                        self.up.check(ui.ctx(), true);
+                    }
+                }
+                State::Failed(e) => {
+                    if ui.add(egui::Button::new(RichText::new("Update failed").small().color(amber)).frame(false)).on_hover_text(format!("{e}\nClick for details.")).clicked() {
+                        self.up.window = true;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The window behind the update button: what is new, the question above its buttons, progress, restart.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        use crate::update::{self, State};
+        if !self.up.window {
+            return;
+        }
+        let state = self.up.state.clone();
+        let (mut install, mut later, mut restart, mut retry) = (false, false, false, false);
+        let mut open = true;
+        egui::Window::new("Update ARM Studio").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.set_max_width(600.0);
+            match &state {
+                State::Available(r) => {
+                    ui.label(RichText::new(format!("Version {} is available (you have {}).", r.version, update::CURRENT)).strong());
+                    if !r.notes.is_empty() {
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| ui.label(RichText::new(&r.notes).small()));
+                    }
+                    ui.label(RichText::new(format!("Download {} from github.com, check it, replace this program with it and restart. Your data and settings are not touched.", update::mb(r.size))).weak());
+                    ui.label("Install it now?");
+                    ui.horizontal(|ui| {
+                        install = ui.add(egui::Button::new(RichText::new("Install").strong().color(Color32::WHITE)).fill(Color32::from_rgb(47, 111, 222))).clicked();
+                        later = ui.button("Later").clicked();
+                        if !r.page.is_empty() {
+                            ui.hyperlink_to("Release page", &r.page);
+                        }
+                    });
+                }
+                State::Downloading => {
+                    let (d, t) = (self.up.done.load(std::sync::atomic::Ordering::Relaxed), self.up.total.load(std::sync::atomic::Ordering::Relaxed));
+                    ui.label(RichText::new("Downloading the update ...").strong());
+                    ui.add(egui::ProgressBar::new(if t > 0 { (d as f32 / t as f32).min(1.0) } else { 0.0 }).show_percentage());
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                State::Ready(v) => {
+                    ui.label(RichText::new(format!("Version {v} is installed.")).strong());
+                    if self.edit_dirty {
+                        ui.label(RichText::new("The open specimen has edits that are not saved (Edit data > Save).").color(Color32::from_rgb(214, 150, 40)));
+                    }
+                    ui.label("Restart ARM Studio now to use it?");
+                    ui.horizontal(|ui| {
+                        restart = ui.add(egui::Button::new(RichText::new("Restart now").strong().color(Color32::WHITE)).fill(Color32::from_rgb(54, 160, 90))).clicked();
+                        later = ui.button("Later").clicked();
+                    });
+                }
+                State::Failed(e) => {
+                    ui.label(RichText::new("The update was not installed.").strong().color(Color32::from_rgb(214, 90, 90)));
+                    ui.label(e);
+                    ui.label(RichText::new("This program is unchanged and works as before.").weak());
+                    ui.label("Try again?");
+                    ui.horizontal(|ui| {
+                        retry = ui.button("Try again").clicked();
+                        later = ui.button("Close").clicked();
+                        ui.hyperlink_to("Download by hand", format!("https://github.com/{}/releases/latest", update::REPO));
+                    });
+                }
+                _ => later = true,
+            }
+        });
+        if !open || (ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(state, State::Downloading)) {
+            later = true;
+        }
+        if install {
+            if let State::Available(r) = state {
+                self.up.install(ctx, r);
+            }
+        } else if retry {
+            self.up.check(ctx, true);
+            self.up.window = false;
+        } else if restart {
+            self.up.restart_on_exit = true;
+            self.up.window = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if later && !matches!(state, State::Downloading) {
+            self.up.window = false;
+        }
+    }
+}
+
+fn trim_num(a: f64) -> String {
+    if (a - a.round()).abs() < 1e-9 {
+        format!("{}", a.round() as i64)
+    } else {
+        format!("{a:.1}")
+    }
+}
+
+/// One orthogonal projection with axes through the origin (XYZ plots).
+pub fn proj_plot(p: &egui::Painter, rect: Rect, pal: &Pal, pts: &[(f64, f64)], sel: &[bool], labels: &[String; 4], col: Color32, unit: &str) {
+    let inner = rect.shrink2(Vec2::new(34.0, 30.0));
+    let mut ext = 0.0f64;
+    for (a, b) in pts {
+        ext = ext.max(a.abs()).max(b.abs());
+    }
+    if ext <= 0.0 {
+        ext = 1.0;
+    }
+    let s = ext * 1.08;
+    let half = inner.width().min(inner.height()) / 2.0;
+    let c = inner.center();
+    let k = half as f64 / s;
+    let q = |x: f64, y: f64| Pos2::new(c.x + (x * k) as f32, c.y - (y * k) as f32);
+    let axis = Stroke::new(1.0, pal.weak);
+    p.line_segment([Pos2::new(c.x - half, c.y), Pos2::new(c.x + half, c.y)], axis);
+    p.line_segment([Pos2::new(c.x, c.y - half), Pos2::new(c.x, c.y + half)], axis);
+    let step = plots::nice_step(2.0 * s, 10);
+    let mut t = step;
+    while t < s {
+        for sg in [-1.0, 1.0] {
+            let a = q(sg * t, 0.0);
+            p.line_segment([Pos2::new(a.x, a.y - 3.0), Pos2::new(a.x, a.y + 3.0)], axis);
+            let b = q(0.0, sg * t);
+            p.line_segment([Pos2::new(b.x - 3.0, b.y), Pos2::new(b.x + 3.0, b.y)], axis);
+        }
+        t += step;
+    }
+    plots::text(p, Pos2::new(c.x + half + 3.0, c.y), Align2::LEFT_CENTER, &labels[0], 12.0, col);
+    plots::text(p, Pos2::new(c.x - half - 3.0, c.y), Align2::RIGHT_CENTER, &labels[1], 12.0, col);
+    plots::text(p, Pos2::new(c.x, c.y - half - 2.0), Align2::CENTER_BOTTOM, &labels[2], 12.0, col);
+    plots::text(p, Pos2::new(c.x, c.y + half + 2.0), Align2::CENTER_TOP, &labels[3], 12.0, col);
+    let ps: Vec<Pos2> = pts.iter().map(|&(x, y)| q(x, y)).collect();
+    p.add(egui::Shape::line(ps.clone(), Stroke::new(1.0, col.gamma_multiply(0.7))));
+    for (i, z) in ps.iter().enumerate() {
+        let sc = if sel.get(i).copied().unwrap_or(false) { pal.sel } else { col };
+        plots::marker(p, *z, 3.3, Marker::Circle, sc, true, pal.bg);
+        if i == 0 {
+            plots::cross(p, *z, 8.0, sc);
+        }
+    }
+    plots::text_bold(p, Pos2::new(rect.right() - 8.0, rect.bottom() - 10.0), Align2::RIGHT_CENTER, format!("Unit= {} {unit}", arm_core::vbfmt::sci2(step)), 11.0, pal.fg);
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        if self.up.restart_on_exit {
+            crate::update::spawn_new();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.ui_root(ui)));
+        if r.is_err() {
+            let msg = crate::crash::take_last().unwrap_or_else(|| "unknown error".into());
+            self.info = Some(format!("Something went wrong and the step was stopped; the program is still running and no file was changed.\n\n{msg}"));
+            self.tools = Default::default();
+        }
+    }
+}
