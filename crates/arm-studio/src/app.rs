@@ -564,11 +564,15 @@ impl App {
                 app.set_browser_dir(d);
             }
         }
-        // the file of the last session, then the page it was showing (both only when they still exist / still parse)
+        // the file of the last session goes through the same entry point as any open, so a JR6 lands on Preview or
+        // the Anisotropy page with its tensors loaded and an .rs3 gets selected in the browser; it only counts when
+        // the file is still there. The saved page then takes over when it still parses.
         if let Some(f) = app.prefs.file.clone() {
             if f.is_file() {
+                app.open_paths(vec![f]);
+                // whatever entry point took it, the browser shows where it lives again
                 if let Some(i) = app.br_files.iter().position(|p| *p == f) {
-                    app.select_file(i);
+                    app.br_cur = Some(i);
                 }
             }
         }
@@ -654,6 +658,11 @@ impl App {
     // ------------------------------------------------------------ Preview
 
     pub fn open_preview(&mut self, files: Vec<PathBuf>) {
+        // File > Open of a JR6 (and anything that arrives here) remembers the file as much as a browser click does:
+        // without this the AIRM runs - most of what gets opened - were forgotten at exit and reopened by hand
+        if let Some(f) = files.first() {
+            self.prefs.file = Some(f.clone());
+        }
         let mut specs: Vec<Specimen> = vec![];
         let mut errs = vec![];
         let mut ged = vec![];
