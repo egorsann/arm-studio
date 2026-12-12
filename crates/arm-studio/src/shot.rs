@@ -8,7 +8,7 @@
 //! pixels / dpi inches.
 
 use crate::app::{App, PlotTag};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use eframe::{egui_wgpu, wgpu};
 use egui::{Color32, Pos2, Rect, RichText, Vec2};
 use std::sync::{Arc, OnceLock};
@@ -270,21 +270,54 @@ pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 /// `arm-studio --stereo-png OUT.png FILE [CUBE] [--coord LABEL]`: one headless render of the stereonet pane of a
 /// specimen, for other programs to import (the AMS Studio pop-out toggle). Returns the written path's bytes size.
-pub fn render_stereo_png(out: &Path, file: &Path, cube: Option<&str>, coord: Option<arm_core::orient::Coord>) -> Result<(), String> {
+/// The file to render from: the one asked for when ARM can read it and holds the cube, otherwise a sibling in the same
+/// folder that does. The two programs keep their data in different formats (`.ams` records for AMS Studio, `.rs3` and
+/// `.jr6` runs for ARM Studio), so the specimen name is the link between them; this is what lets another program hand
+/// over "the file I have open plus a cube name" and get a picture back.
+fn arm_source(app: &mut App, file: &Path, cube: Option<&str>) -> Result<PathBuf, String> {
     let parent = file.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let mut cands: Vec<PathBuf> = vec![file.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(&parent) {
+        let mut sib: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| matches!(p.extension().and_then(|x| x.to_str()), Some("jr6") | Some("jra") | Some("rs3") | Some("rsf")))
+            .collect();
+        sib.sort();
+        cands.extend(sib);
+    }
+    let mut tried = 0;
+    let mut names: Vec<String> = Vec::new();
+    for c in &cands {
+        app.set_browser_dir(c.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf());
+        let Some(idx) = app.br_files.iter().position(|p| p == c) else { continue };
+        app.select_file(idx);
+        tried += 1;
+        if app.pv_specs.is_empty() {
+            continue;
+        }
+        names.extend(app.pv_specs.iter().map(|sp| sp.header.name.clone()));
+        match cube {
+            Some(k) if app.pv_specs.iter().any(|sp| sp.header.name == k) => return Ok(c.clone()),
+            _ => {}
+        }
+    }
+    Err(format!(
+        "no file in {} holds a specimen{} ({} read, names seen: {})",
+        parent.display(),
+        cube.map_or(String::new(), |c| format!(" named {c}")),
+        tried,
+        if names.is_empty() { "none".to_string() } else { names.join(", ") }
+    ))
+}
+
+pub fn render_stereo_png(out: &Path, file: &Path, cube: Option<&str>, coord: Option<arm_core::orient::Coord>) -> Result<(), String> {
     let mut app = App::create(crate::prefs::Prefs::default());
-    app.set_browser_dir(parent.clone());
-    let idx = app
-        .br_files
-        .iter()
-        .position(|p| p == file)
-        .ok_or_else(|| format!("{} is not in the folder listing", file.display()))?;
-    app.select_file(idx);
+    let src = arm_source(&mut app, file, cube)?;
     if let Some(c) = cube {
         if let Some(k) = app.pv_specs.iter().position(|sp| sp.header.name == c) {
             app.pv_cur = k;
         } else {
-            return Err(format!("{} has no specimen named {c}", file.display()));
+            return Err(format!("{} has no specimen named {c}", src.display()));
         }
     }
     if let Some(c) = coord {

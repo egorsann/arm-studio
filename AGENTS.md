@@ -35,7 +35,7 @@ crates/arm-studio/    egui 0.37 app
   src/prefs.rs        settings file
   src/script.rs       ARM_STUDIO_SCRIPT test driver (off-screen runs, screenshots)
   src/selftest.rs     --selftest: headless walk of every page plus a monkey, behind the panic guard
-  src/shot.rs         Graphics > Save graphics to file: panes re-drawn at 72-2400 dpi (pHYs in the PNG)
+  src/shot.rs         Graphics > Save graphics to file: panes re-drawn at 72-2400 dpi (pHYs in the PNG); and `--stereo-png`, one headless stereonet for other programs (`arm_source` picks a sibling run holding the cube)
   src/collection.rs   pure selection helpers for the sub-specimen tree: order, filter match, stepped index
   src/trees.rs        the paired left trees: collection files with (n=) counts; cubes with sort / filter / selection
   src/util.rs         clamp_safe and friends: bounds that survive NaN and reversed ranges

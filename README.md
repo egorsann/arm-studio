@@ -58,6 +58,11 @@ Linux needs the usual egui dependencies (X11 or Wayland, OpenGL).
 with a monkey that clicks, drags, scrolls and types at random, behind the same panic guard as the screen; the report
 lists every step. `ARM_STUDIO_SCRIPT="open:...;shot:out.png;quit"` drives single commands and screenshots off-screen.
 
+`arm-studio --stereo-png out.png FILE [CUBE] [--coord spec|geo|tilt|full]` renders a single stereonet without opening a
+window and writes it as a PNG at 96 dpi; exit code 0 on success, 2 with the reason on stderr. When `FILE` does not hold
+`CUBE` - or ARM cannot read it at all - the folder of `FILE` is searched for a run that does, because the specimen name
+is the link between the two programs' data; this is how AMS Studio's *ARM view* gets its picture.
+
 ## Updates
 
 At the top right of the menu bar the program shows its version and whether a newer one exists. A click on **Update available** asks, shows what is new and, on *Install*, downloads the new executable from this repository's [releases](../../releases), checks its SHA-256 against the checksum attached to the release, replaces the running program (the old one is deleted at the next start) and offers a restart. It works on any computer that has the executable and an internet connection: TLS and the certificate roots are built in, nothing is installed, no account is needed, and nothing but the request for the release page of this repository leaves the computer. `Help > Look for a new version at start` (or `Auxiliary > Settings`) turns the automatic check off.
