@@ -106,6 +106,10 @@ pub struct App {
     pub cube_filter: String,
     /// Tree 2 shows only the selected cubes.
     pub cube_sel_only: bool,
+    /// Rubber-band drag over tree-2 rows: anchor row position, additive flag, selection at drag start.
+    pub cube_drag: Option<(usize, bool, Vec<usize>)>,
+    /// Anchor of the last plain or ctrl click in tree 2 (shift clicks extend from it), as a cube index.
+    pub cube_anchor: Option<usize>,
 
     // Browser: specimen files of a folder
     pub br_dir: Option<PathBuf>,
@@ -341,6 +345,8 @@ impl App {
             cube_rev: false,
             cube_filter: String::new(),
             cube_sel_only: false,
+            cube_drag: None,
+            cube_anchor: None,
             br_dir: None,
             br_subdirs: vec![],
             br_files: vec![],
@@ -1710,18 +1716,18 @@ impl App {
                 if r.kind == Kind::GreatCircle {
                     net.great_circle(&p, d, pal.saved, 1.4);
                     let (q, down) = net.pos(d);
-                    plots::marker(&p, q, 4.5, Marker::Square, pal.saved, down, pal.bg);
+                    plots::marker(&p, q, 4.5, Marker::Square, pal.saved, down, pal.bg, false);
                 } else {
                     net.small_circle(&p, d, r.prec, pal.saved, 1.2);
                     let (q, down) = net.pos(d);
-                    plots::marker(&p, q, 4.8, Marker::Square, pal.saved, down, pal.bg);
+                    plots::marker(&p, q, 4.8, Marker::Square, pal.saved, down, pal.bg, false);
                 }
             }
         }
         for (k, d) in v.iter().enumerate() {
             let (q, down) = net.pos(*d);
-            let col = if s[k] { pal.sel } else if geo { pal.horiz } else { pal.data };
-            plots::marker(&p, q, 3.6, Marker::Circle, col, down, pal.bg);
+            let col = if geo && !s[k] { pal.horiz } else if !s[k] { pal.data } else { pal.sel };
+            plots::marker(&p, q, 3.6, Marker::Circle, col, down, pal.bg, s[k]);
             if k == 0 {
                 plots::cross(&p, q, 9.0, col);
             }
@@ -1731,7 +1737,7 @@ impl App {
             let d = mat_vec(&m, f.dir);
             net.small_circle(&p, d, f.mad, pal.fit, 1.6);
             let (q, down) = net.pos(d);
-            plots::marker(&p, q, 5.0, Marker::Square, pal.fit, down, pal.bg);
+            plots::marker(&p, q, 5.0, Marker::Square, pal.fit, down, pal.bg, false);
         }
         if gc_view || show_saved {
             match self.gc {
@@ -1739,13 +1745,13 @@ impl App {
                     let d = mat_vec(&m, g.pole);
                     net.great_circle(&p, d, pal.fit, 1.8);
                     let (q, down) = net.pos(d);
-                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg);
+                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg, false);
                 }
                 Some(GcResult::Mean(f)) => {
                     let d = mat_vec(&m, f.dir);
                     net.small_circle(&p, d, f.a95, pal.fit, 1.6);
                     let (q, down) = net.pos(d);
-                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg);
+                    plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg, false);
                     plots::cross(&p, q, 9.0, pal.fit);
                 }
                 None => {}
@@ -2494,8 +2500,9 @@ pub fn proj_plot(p: &egui::Painter, rect: Rect, pal: &Pal, pts: &[(f64, f64)], s
     let ps: Vec<Pos2> = pts.iter().map(|&(x, y)| q(x, y)).collect();
     p.add(egui::Shape::line(ps.clone(), Stroke::new(1.0, col.gamma_multiply(0.7))));
     for (i, z) in ps.iter().enumerate() {
-        let sc = if sel.get(i).copied().unwrap_or(false) { pal.sel } else { col };
-        plots::marker(p, *z, 3.3, Marker::Circle, sc, true, pal.bg);
+        let ssel = sel.get(i).copied().unwrap_or(false);
+        let sc = if ssel { Color32::from_rgb(255, 140, 0) } else { col };
+        plots::marker(p, *z, 3.3, Marker::Circle, col, true, pal.bg, ssel);
         if i == 0 {
             plots::cross(p, *z, 8.0, sc);
         }

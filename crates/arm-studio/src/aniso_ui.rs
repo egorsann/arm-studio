@@ -409,14 +409,14 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
     let mut y = rect.top() + 12.0;
     for k in 0..3 {
         let q = egui::pos2(rect.right() - 128.0, y + 6.0);
-        plots::marker(&p, q, 5.0, K_MARK[k], K_COL[k], true, pal.bg);
-        plots::marker(&p, q + Vec2::new(16.0, 0.0), 5.0, K_MARK[k], K_COL[k], false, pal.bg);
+        plots::marker(&p, q, 5.0, K_MARK[k], K_COL[k], true, pal.bg, false);
+        plots::marker(&p, q + Vec2::new(16.0, 0.0), 5.0, K_MARK[k], K_COL[k], false, pal.bg, false);
         plots::text(&p, q + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("K{}", k + 1), 12.0, pal.fg);
         y += 17.0;
     }
     plots::text(&p, egui::pos2(rect.right() - 136.0, y + 4.0), Align2::LEFT_CENTER, "filled remanence, open AMS", 10.5, pal.weak);
     if !a.all {
-        plots::marker(&p, egui::pos2(rect.right() - 130.0, y + 22.0), 2.6, Marker::Circle, pal.weak, true, pal.bg);
+        plots::marker(&p, egui::pos2(rect.right() - 130.0, y + 22.0), 2.6, Marker::Circle, pal.weak, true, pal.bg, false);
         plots::text(&p, egui::pos2(rect.right() - 122.0, y + 22.0), Align2::LEFT_CENTER, "measured remanences", 10.5, pal.weak);
     }
     if a.tensors.is_empty() {
@@ -432,14 +432,14 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
                 let (_, v) = s.axes_of(a.out_phase);
                 for k in 0..3 {
                     let (q, _) = net.pos(lower(mat_vec(&m, v[k])));
-                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg);
+                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg, false);
                 }
             }
         }
         let t = &a.tensors[i];
         for k in 0..3 {
             let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[k])));
-            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg);
+            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg, false);
         }
         if a.all && i == a.cur {
             let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[0])));
@@ -452,7 +452,7 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
         let m = a.matrix(i);
         for meas in a.tensors[i].measurements.iter().filter(|x| x.used) {
             let (q, down) = net.pos(mat_vec(&m, meas.vector));
-            plots::marker(&p, q, 2.6, Marker::Circle, pal.weak, down, pal.bg);
+            plots::marker(&p, q, 2.6, Marker::Circle, pal.weak, down, pal.bg, false);
         }
     }
 }

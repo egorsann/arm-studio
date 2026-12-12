@@ -89,9 +89,14 @@ pub enum Marker {
 }
 
 /// A marker; `filled = false` draws it open (upper hemisphere in a spherical projection).
-pub fn marker(p: &Painter, c: Pos2, r: f32, m: Marker, col: Color32, filled: bool, bg: Color32) {
-    let fill = if filled { col } else { bg };
-    let st = Stroke::new(1.3, col);
+pub fn marker(p: &Painter, c: Pos2, r: f32, m: Marker, col: Color32, filled: bool, bg: Color32, sel: bool) {
+    // a selected marker is filled bright yellow with a wider orange border (the AMS Studio scheme)
+    let (r, st_w, fill) = if sel {
+        (r * 1.35, 2.6, Color32::from_rgb(255, 235, 0))
+    } else {
+        (r, 1.3, if filled { col } else { bg })
+    };
+    let st = Stroke::new(st_w, if sel { Color32::from_rgb(255, 140, 0) } else { col });
     match m {
         Marker::Circle => {
             p.circle(c, r, fill, st);
@@ -255,9 +260,9 @@ impl Net {
 pub fn hemisphere_legend(p: &Painter, rect: Rect, pal: &Pal) {
     let x = rect.left() + 10.0;
     let y = rect.bottom() - 30.0;
-    marker(p, Pos2::new(x + 4.0, y), 3.5, Marker::Circle, pal.data, true, pal.bg);
+    marker(p, Pos2::new(x + 4.0, y), 3.5, Marker::Circle, pal.data, true, pal.bg, false);
     text(p, Pos2::new(x + 12.0, y), egui::Align2::LEFT_CENTER, "Down", 11.5, pal.fg);
-    marker(p, Pos2::new(x + 4.0, y + 14.0), 3.5, Marker::Circle, pal.data, false, pal.bg);
+    marker(p, Pos2::new(x + 4.0, y + 14.0), 3.5, Marker::Circle, pal.data, false, pal.bg, false);
     text(p, Pos2::new(x + 12.0, y + 14.0), egui::Align2::LEFT_CENTER, "Up", 11.5, pal.fg);
 }
 
@@ -489,9 +494,9 @@ pub fn zijderveld(p: &Painter, rect: Rect, pal: &Pal, conf: ZijdConf, d: &ZijdDa
     }
     for (i, (h, v)) in hp.iter().zip(vp.iter()).enumerate() {
         let sel = d.selected.get(i).copied().unwrap_or(false);
-        let (ch, cv) = if sel { (pal.sel, pal.sel.gamma_multiply(0.75)) } else { (pal.horiz, pal.vert) };
-        marker(&clip, *h, 3.3, Marker::Circle, ch, true, pal.bg);
-        marker(&clip, *v, 3.3, Marker::Circle, cv, true, pal.bg);
+        let (ch, cv) = if sel { (Color32::from_rgb(255, 140, 0), Color32::from_rgb(255, 140, 0)) } else { (pal.horiz, pal.vert) };
+        marker(&clip, *h, 3.3, Marker::Circle, if sel { pal.horiz } else { ch }, true, pal.bg, sel);
+        marker(&clip, *v, 3.3, Marker::Circle, if sel { pal.vert } else { cv }, true, pal.bg, sel);
         if i == 0 {
             cross(&clip, *h, 8.0, ch);
             cross(&clip, *v, 8.0, cv);
@@ -501,11 +506,11 @@ pub fn zijderveld(p: &Painter, rect: Rect, pal: &Pal, conf: ZijdConf, d: &ZijdDa
     let ly = rect.bottom() - 10.0;
     let lx = rect.left() + 10.0;
     clip.line_segment([Pos2::new(lx, ly), Pos2::new(lx + 20.0, ly)], Stroke::new(1.0, pal.horiz));
-    marker(&clip, Pos2::new(lx + 10.0, ly), 3.0, Marker::Circle, pal.horiz, true, pal.bg);
+    marker(&clip, Pos2::new(lx + 10.0, ly), 3.0, Marker::Circle, pal.horiz, true, pal.bg, false);
     text(&clip, Pos2::new(lx + 24.0, ly), egui::Align2::LEFT_CENTER, "Horizontal", 11.5, pal.fg);
     let lx2 = lx + 100.0;
     clip.line_segment([Pos2::new(lx2, ly), Pos2::new(lx2 + 20.0, ly)], Stroke::new(1.0, pal.vert));
-    marker(&clip, Pos2::new(lx2 + 10.0, ly), 3.0, Marker::Circle, pal.vert, true, pal.bg);
+    marker(&clip, Pos2::new(lx2 + 10.0, ly), 3.0, Marker::Circle, pal.vert, true, pal.bg, false);
     text(&clip, Pos2::new(lx2 + 24.0, ly), egui::Align2::LEFT_CENTER, "Vertical", 11.5, pal.fg);
     text_bold(&clip, Pos2::new(rect.right() - 8.0, ly), egui::Align2::RIGHT_CENTER, format!("Unit= {} {}", arm_core::vbfmt::sci2(step), d.unit), 11.5, pal.fg);
     m
@@ -683,7 +688,7 @@ pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Seri
         clip.add(Shape::line(pts.clone(), Stroke::new(1.0, s.line)));
         for (i, q) in pts.iter().enumerate() {
             let sel = s.selected.and_then(|v| v.get(i).copied()).unwrap_or(false);
-            marker(&clip, *q, 3.6, s.marker, if sel { pal.sel } else { s.color }, s.filled || sel, pal.bg);
+            marker(&clip, *q, 3.6, s.marker, s.color, s.filled, pal.bg, sel);
         }
     }
     m

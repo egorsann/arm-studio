@@ -3,7 +3,7 @@
 //! like AMS's sub-specimen list, with single click selecting and ctrl/shift clicking adding to the selection.
 
 use crate::app::App;
-use egui::{RichText, Vec2};
+use egui::{Pos2, RichText, Vec2};
 
 fn file_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
@@ -75,37 +75,117 @@ pub fn sub_specimen_tree(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.checkbox(&mut app.cube_sel_only, "Selected only").on_hover_text("Hide the cubes that are not in the selection (ctrl-click adds one)");
     let rows = app.cube_rows();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for k in rows {
-            let name = app.pv_specs.get(k).map(|s| s.header.name.clone()).unwrap_or_default();
-            let cur = app.pv_cur == k;
-            let selected = app.sel_cubes.contains(&k);
-            let mut t = RichText::new(&name).monospace();
-            if selected {
-                t = t.color(app.pal_saved());
-            } else if cur && dark {
-                t = t.color(egui::Color32::WHITE);
-            }
-            let tip = if cur {
-                let n = app.cur_cube();
-                let recs = app.pv_specs.get(n).map(|sp| sp.records.len()).unwrap_or(0);
-                format!("Shown in the cards (n={recs} records); ctrl-click adds or removes it from the selection")
-            } else {
-                "Click to show it in the cards; ctrl-click adds or removes it from the selection".to_string()
-            };
-            let mut resp = ui.add(egui::Button::selectable(cur, t).min_size(Vec2::new(ui.available_width(), 0.0)));
-            resp = resp.on_hover_text(tip);
-            if resp.clicked() {
-                let mods = ui.input(|i| i.modifiers);
-                if mods.ctrl || mods.shift || mods.command {
-                    app.toggle_cube(k);
+    const ROW_H: f32 = 20.0;
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let mut started: Option<usize> = None;
+    let mut clicked: Option<usize> = None;
+    let mut dbl: Option<usize> = None;
+    let mut hot: Option<usize> = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+            for pos in range {
+                let k = rows[pos];
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::click_and_drag());
+                let cur = app.pv_cur == k;
+                let selected = app.sel_cubes.contains(&k);
+                // row background: selection fills it, the current cube gets a stronger tint, hover a faint one
+                let bg = if selected {
+                    egui::Color32::from_rgb(0x2a, 0x3d, 0x66)
+                } else if cur {
+                    ui.visuals().selection.bg_fill.gamma_multiply(0.55)
+                } else if resp.hovered() {
+                    ui.visuals().widgets.hovered.weak_bg_fill
                 } else {
-                    app.set_cur_cube(k);
+                    egui::Color32::TRANSPARENT
+                };
+                if bg != egui::Color32::TRANSPARENT {
+                    ui.painter().rect_filled(rect, 2.0, bg);
+                }
+                let name = app.pv_specs.get(k).map(|sp| sp.header.name.clone()).unwrap_or_default();
+                let col = if selected { app.pal_saved() } else if cur && dark { egui::Color32::WHITE } else { ui.visuals().text_color() };
+                ui.painter().text(
+                    Pos2::new(rect.min.x + 8.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    egui::FontId::monospace(12.0),
+                    col,
+                );
+                let tip = if k == app.cur_cube() {
+                    "Shown in the cards; click again clears it, ctrl-click toggles, shift-click extends from the last anchor"
+                } else {
+                    "Click to show it in the cards and select only it; ctrl-click adds or removes; drag rubber-bands over rows"
+                };
+                let resp = resp.on_hover_text(tip);
+                if resp.drag_started() {
+                    started = Some(pos);
+                } else if resp.clicked() {
+                    clicked = Some(k);
+                }
+                if resp.double_clicked() {
+                    dbl = Some(k);
+                }
+                if pointer.map_or(false, |pt| rect.contains(pt)) {
+                    hot = Some(pos);
                 }
             }
-            if resp.double_clicked() {
-                app.mode = crate::app::Mode::Preview;
+        });
+    let mods = ui.input(|i| i.modifiers);
+    let down = ui.input(|i| i.pointer.primary_down());
+    if !down {
+        app.cube_drag = None;
+    }
+    if let Some(pos) = started {
+        // ctrl (or command) held at the start of the drag keeps what was already selected, like AMS's list drag
+        let additive = mods.ctrl || mods.command;
+        let base: Vec<usize> = if additive { app.sel_cubes.clone() } else { vec![] };
+        app.cube_drag = Some((pos, additive, base));
+    }
+    if down && app.cube_drag.is_some() {
+        if let (Some(d), Some(cur)) = (&app.cube_drag, hot) {
+            let (lo, hi) = (d.0.min(cur), d.0.max(cur));
+            let mut sel = d.2.clone();
+            for k in &rows[lo..=hi] {
+                if !sel.contains(k) {
+                    sel.push(*k);
+                }
             }
+            app.sel_cubes = sel;
         }
-    });
+    } else if let Some(k) = clicked {
+        // AMS's click rules: shift extends from the anchor over the rows as shown, ctrl toggles one row,
+        // a plain click selects only this cube (clicking it again when it is the only one clears)
+        if mods.shift {
+            if let Some(a) = app.cube_anchor {
+                if let (Some(pa), Some(pi)) = (rows.iter().position(|&o| o == a), rows.iter().position(|&o| o == k)) {
+                    for &j in &rows[pa.min(pi)..=pa.max(pi)] {
+                        if !app.sel_cubes.contains(&j) {
+                            app.sel_cubes.push(j);
+                        }
+                    }
+                }
+            }
+            app.cube_anchor = Some(k);
+        } else if mods.ctrl || mods.command {
+            match app.sel_cubes.iter().position(|&x| x == k) {
+                Some(x) => {
+                    app.sel_cubes.remove(x);
+                }
+                None => app.sel_cubes.push(k),
+            }
+            app.cube_anchor = Some(k);
+        } else {
+            let was = app.sel_cubes.len() == 1 && app.sel_cubes[0] == k;
+            app.sel_cubes.clear();
+            if !was {
+                app.sel_cubes.push(k);
+            }
+            app.pv_cur = k;
+            app.cube_anchor = Some(k);
+        }
+    }
+    if let Some(k) = dbl {
+        app.mode = crate::app::Mode::Preview;
+        let _ = k;
+    }
 }

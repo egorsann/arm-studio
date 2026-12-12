@@ -480,7 +480,7 @@ fn group_net(g: &mut Group, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, r
                     net.small_circle(&p, d, it.prec, pal.weak, 1.0);
                 }
                 let (q, down) = net.pos(d);
-                plots::marker(&p, q, 4.0, Marker::Circle, col, down, pal.bg);
+                plots::marker(&p, q, 4.0, Marker::Circle, col, down, pal.bg, g.sel[i]);
             }
         }
     }
@@ -490,7 +490,7 @@ fn group_net(g: &mut Group, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, r
                 net.small_circle(&p, f.dir, f.a95, pal.fit, 1.6);
             }
             let (q, down) = net.pos(f.dir);
-            plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg);
+            plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg, false);
             plots::cross(&p, q, 10.0, pal.fit);
         }
     }
