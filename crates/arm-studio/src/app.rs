@@ -268,6 +268,25 @@ fn count_cubes(p: &Path) -> usize {
     }
 }
 
+/// The jr6/jra files of a folder that carry remanence anisotropy runs (Rema6 direction labels).
+fn aniso_candidates(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for f in files {
+        let ext = f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if ext != "jr6" && ext != "jra" {
+            continue;
+        }
+        let an = match std::fs::read_to_string(f).ok().and_then(|t| arm_core::jr6::parse_rows(&t).ok()) {
+            Some(rows) => arm_core::aniso::anisotropy_specimens(&rows),
+            None => vec![],
+        };
+        if !an.is_empty() {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
 fn is_rs3(p: &Path) -> bool {
     p.extension().map_or(false, |e| e.eq_ignore_ascii_case("rs3"))
 }
@@ -625,6 +644,15 @@ impl App {
         self.br_subdirs.sort_by_key(key);
         self.br_files.sort_by_key(key);
         self.br_counts = self.br_files.iter().map(|p| count_cubes(p)).collect();
+        // AIRM runs in the folder go to the Anisotropy page by themselves, exactly as opening those
+        // files one by one does; without this a browsed folder left that page empty until a file was picked.
+        let an = aniso_candidates(&self.br_files);
+        if !an.is_empty() && an != self.aniso.files {
+            let prefs = self.prefs.clone();
+            let n = an.len();
+            self.aniso.load(an, &prefs);
+            self.note(format!("Remanence anisotropy runs detected in the folder (n={n}); they are on the Anisotropy page."));
+        }
         self.br_dir = Some(d.clone());
         self.prefs.browser_dir = Some(d);
         // the selection is not kept here: refresh_file_list re-finds the old file by path and re-selects it
