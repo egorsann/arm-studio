@@ -20,6 +20,9 @@ pub struct Prefs {
     pub group_dir: Option<PathBuf>,
     pub browser_open: bool,
     pub browser_w: f32,
+    /// width of the sub-specimen tree (tree 2)
+    pub tree2_w: f32,
+    pub tree2_open: bool,
     pub win: Option<[f32; 2]>,
     /// fat red outline around the Out-of-phase AMS button while the out-of-phase AMS is shown
     pub oop_highlight: bool,
@@ -42,6 +45,8 @@ impl Default for Prefs {
             group_dir: None,
             browser_open: true,
             browser_w: 230.0,
+            tree2_w: 200.0,
+            tree2_open: true,
             win: None,
             oop_highlight: true,
             update_check: true,
@@ -108,6 +113,8 @@ impl Prefs {
                 "oop_highlight" => p.oop_highlight = b(),
                 "update_check" => p.update_check = b(),
                 "browser_w" => p.browser_w = f().unwrap_or(230.0) as f32,
+                "tree2_w" => p.tree2_w = f().unwrap_or(200.0) as f32,
+                "tree2_open" => p.tree2_open = b(),
                 "win" => {
                     let n: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                     if n.len() == 2 && n[0] > 300.0 && n[1] > 200.0 {
@@ -131,7 +138,7 @@ impl Prefs {
         t += &format!("default_op={} {} {} {}\n", s.default_params[0], s.default_params[1], s.default_params[2], s.default_params[3]);
         t += &format!("site_lat={}\nsite_lon={}\nshow_tips={}\ndark={}\n", self.site_lat, self.site_lon, b(self.show_tips), b(self.dark));
         t += &format!("browser_dir={}\nopen_dir={}\nout_dir={}\ngroup_dir={}\n", ps(&self.browser_dir), ps(&self.open_dir), ps(&self.out_dir), ps(&self.group_dir));
-        t += &format!("browser_open={}\nbrowser_w={}\noop_highlight={}\nupdate_check={}\n", b(self.browser_open), self.browser_w, b(self.oop_highlight), b(self.update_check));
+        t += &format!("browser_open={}\nbrowser_w={}\ntree2_w={}\ntree2_open={}\noop_highlight={}\nupdate_check={}\n", b(self.browser_open), self.browser_w, self.tree2_w, b(self.tree2_open), b(self.oop_highlight), b(self.update_check));
         if let Some(w) = self.win {
             t += &format!("win={} {}\n", w[0], w[1]);
         }

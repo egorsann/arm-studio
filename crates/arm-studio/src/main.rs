@@ -12,6 +12,7 @@ mod prefs;
 mod script;
 mod collection;
 mod selftest;
+mod trees;
 mod shot;
 mod tools;
 mod util;

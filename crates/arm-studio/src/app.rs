@@ -96,12 +96,16 @@ pub struct App {
     pub sel_cubes: Vec<usize>,
     pub cube_rev: bool,
     pub cube_filter: String,
+    /// Tree 2 shows only the selected cubes.
+    pub cube_sel_only: bool,
 
     // Browser: specimen files of a folder
     pub br_dir: Option<PathBuf>,
     pub br_subdirs: Vec<PathBuf>,
     pub br_files: Vec<PathBuf>,
     pub br_cur: Option<usize>,
+    /// Cube count per file of the collection tree, parallel to `br_files`.
+    pub br_counts: Vec<usize>,
     pub br_error: Option<String>,
     pub edit_dirty: bool,
 
@@ -246,6 +250,16 @@ fn is_listed(p: &Path) -> bool {
     p.extension().map_or(false, |e| ["rs3", "jr6", "jra"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+fn count_cubes(p: &Path) -> usize {
+    if is_rs3(p) {
+        return 1;
+    }
+    match std::fs::read_to_string(p).ok().and_then(|t| arm_core::jr6::parse_rows(&t).ok()) {
+        Some(rows) => arm_core::jr6::make_specimens(&rows, &arm_core::jr6::Symbols::default()).len(),
+        None => 0,
+    }
+}
+
 fn is_rs3(p: &Path) -> bool {
     p.extension().map_or(false, |e| e.eq_ignore_ascii_case("rs3"))
 }
@@ -299,10 +313,12 @@ impl App {
             sel_cubes: vec![],
             cube_rev: false,
             cube_filter: String::new(),
+            cube_sel_only: false,
             br_dir: None,
             br_subdirs: vec![],
             br_files: vec![],
             br_cur: None,
+            br_counts: vec![],
             br_error: None,
             edit_dirty: false,
             sel: vec![],
@@ -394,6 +410,10 @@ impl App {
 
     pub fn cur_spec_mut(&mut self) -> Option<&mut Specimen> {
         self.pv_specs.get_mut(self.pv_cur)
+    }
+
+    pub fn pal_saved(&self) -> Color32 {
+        self.pal().saved
     }
 
     /// The coordinate system shown: the chosen one, or the best one available.
@@ -596,6 +616,7 @@ impl App {
         let key = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.br_subdirs.sort_by_key(key);
         self.br_files.sort_by_key(key);
+        self.br_counts = self.br_files.iter().map(|p| count_cubes(p)).collect();
         self.br_dir = Some(d.clone());
         self.prefs.browser_dir = Some(d);
         // the selection is not kept here: refresh_file_list re-finds the old file by path and re-selects it
@@ -654,6 +675,7 @@ impl App {
         crate::collection::order(&names, self.cube_rev)
             .into_iter()
             .filter(|k| crate::collection::matches(&names[*k], &self.cube_filter))
+            .filter(|k| !self.cube_sel_only || self.sel_cubes.contains(k))
             .collect()
     }
 
@@ -1237,6 +1259,46 @@ impl App {
         }
     }
 
+    /// The two left trees, each collapsed to a 26 px strip when closed; widths are remembered in the prefs.
+    fn trees(&mut self, ui: &mut Ui) {
+        if !self.prefs.browser_open {
+            egui::Panel::left("tree_strip1").resizable(false).exact_size(26.0).show(ui, |ui| {
+                if ui.button("\u{bb}").on_hover_text("Show the collection tree").clicked() {
+                    self.prefs.browser_open = true;
+                }
+            });
+        } else {
+            let r = egui::Panel::left("tree_collection")
+                .resizable(true)
+                .default_size(self.prefs.browser_w.clamp(150.0, 480.0))
+                .min_size(150.0)
+                .max_size(480.0)
+                .show(ui, |ui| crate::trees::collection_tree(self, ui));
+            let w = r.response.rect.width().round();
+            if (w - self.prefs.browser_w).abs() > 1.0 {
+                self.prefs.browser_w = w;
+            }
+        }
+        if !self.prefs.tree2_open {
+            egui::Panel::left("tree_strip2").resizable(false).exact_size(26.0).show(ui, |ui| {
+                if ui.button("\u{bb}").on_hover_text("Show the sub-specimen tree").clicked() {
+                    self.prefs.tree2_open = true;
+                }
+            });
+        } else {
+            let r = egui::Panel::left("tree_cubes")
+                .resizable(true)
+                .default_size(self.prefs.tree2_w.clamp(140.0, 400.0))
+                .min_size(140.0)
+                .max_size(400.0)
+                .show(ui, |ui| crate::trees::sub_specimen_tree(self, ui));
+            let w = r.response.rect.width().round();
+            if (w - self.prefs.tree2_w).abs() > 1.0 {
+                self.prefs.tree2_w = w;
+            }
+        }
+    }
+
     /// One frame behind the panic guard: a step that panics is stopped and reported, the program carries on. The
     /// headless self-test drives the same function (`selftest.rs`).
     pub fn frame_guarded(&mut self, ui: &mut Ui) {
@@ -1263,6 +1325,10 @@ impl App {
         egui::Panel::top("menubar").show(ui, |ui| self.menubar(ui));
         if matches!(self.mode, Mode::Preview | Mode::Browser) {
             egui::Panel::bottom("infobar").show(ui, |ui| self.info_bar(ui));
+        }
+        // the collection and sub-specimen trees flank the data pages; the Anisotropy page keeps its own tensor list
+        if !matches!(self.mode, Mode::Aniso) {
+            self.trees(ui);
         }
         match self.mode {
             Mode::Preview => self.preview_page(ui),
@@ -1502,26 +1568,6 @@ impl App {
     // ------------------------------------------------------------ pages
 
     fn preview_page(&mut self, ui: &mut Ui) {
-        egui::Panel::left("pv_specs").resizable(true).default_size(170.0).min_size(120.0).show(ui, |ui| {
-            ui.label(RichText::new("Specimens").strong());
-            let h = ui.available_height() - 40.0;
-            let mut pick = None;
-            egui::ScrollArea::vertical().max_height(h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
-                for (i, s) in self.pv_specs.iter().enumerate() {
-                    if ui.add(egui::Button::selectable(i == self.pv_cur, RichText::new(&s.header.name).monospace()).min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
-                        pick = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = pick {
-                self.pv_cur = i;
-                self.specimen_changed();
-            }
-            ui.add_space(4.0);
-            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Make specimen file(s)")).on_hover_text("Write one .rs3 file per specimen into a folder you choose").clicked() {
-                self.make_specimen_files();
-            }
-        });
         egui::Panel::right("pv_right").resizable(true).default_size(190.0).min_size(150.0).show(ui, |ui| {
             self.coord_selector(ui);
             ui.add_space(6.0);
@@ -1544,19 +1590,6 @@ impl App {
     }
 
     fn browser_page(&mut self, ui: &mut Ui) {
-        if self.prefs.browser_open {
-            let r = egui::Panel::left("br_files").resizable(true).default_size(self.prefs.browser_w).min_size(150.0).max_size(480.0).show(ui, |ui| self.file_browser(ui));
-            let w = r.response.rect.width().round();
-            if (w - self.prefs.browser_w).abs() > 1.0 {
-                self.prefs.browser_w = w;
-            }
-        } else {
-            egui::Panel::left("br_strip").resizable(false).exact_size(26.0).show(ui, |ui| {
-                if ui.button("»").on_hover_text("Show the file browser").clicked() {
-                    self.prefs.browser_open = true;
-                }
-            });
-        }
         egui::Panel::right("br_right").resizable(true).default_size(180.0).min_size(140.0).show(ui, |ui| {
             self.coord_selector(ui);
             ui.add_space(6.0);
@@ -1595,80 +1628,6 @@ impl App {
                 Tab::Edit => crate::tools::edit_tab(self, ui),
             }
         });
-    }
-
-    fn file_browser(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Folder").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("«").on_hover_text("Hide the file browser").clicked() {
-                    self.prefs.browser_open = false;
-                }
-                if ui.small_button("Choose ...").clicked() {
-                    let mut d = crate::fdialog::FileDialog::new().set_title("Folder of specimen files");
-                    if let Some(x) = self.br_dir.clone() {
-                        d = d.set_directory(x);
-                    }
-                    if let Some(p) = d.pick_folder() {
-                        self.set_browser_dir(p);
-                    }
-                }
-            });
-        });
-        let dir = self.br_dir.clone();
-        if let Some(d) = &dir {
-            ui.label(RichText::new(d.display().to_string()).small().weak());
-        }
-        let mut go: Option<PathBuf> = None;
-        let h = (ui.available_height() * 0.32).max(80.0);
-        egui::ScrollArea::vertical().id_salt("dirs").max_height(h).auto_shrink([false, true]).show(ui, |ui| {
-            if let Some(p) = dir.as_ref().and_then(|d| d.parent()) {
-                if ui.add(egui::Button::selectable(false, "⏶ ..").min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
-                    go = Some(p.to_path_buf());
-                }
-            }
-            for s in &self.br_subdirs {
-                let n = s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if ui.add(egui::Button::selectable(false, format!("🗀 {n}")).min_size(Vec2::new(ui.available_width(), 0.0))).clicked() {
-                    go = Some(s.clone());
-                }
-            }
-        });
-        if let Some(g) = go {
-            self.set_browser_dir(g);
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Data files (n={})", self.br_files.len())).strong());
-            info_icon(ui, "Specimen files (.rs3) open here with the demagnetization views. JR6 files of a remanence anisotropy run (AIRM / AARM, steps named by Rema6 directions) open on the Anisotropy page, together with the AMS file of the same core when it is found (core_samples_AMS/<core>_AMS/). Other JR6 files open in Preview.");
-        });
-        let mut pick = None;
-        let h = ui.available_height() - 36.0;
-        egui::ScrollArea::vertical().id_salt("files").max_height(h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
-            for (i, f) in self.br_files.iter().enumerate() {
-                let n = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let r = ui.add(egui::Button::selectable(self.br_cur == Some(i), RichText::new(n).monospace()).min_size(Vec2::new(ui.available_width(), 0.0)));
-                if r.clicked() {
-                    pick = Some(i);
-                }
-                if self.br_cur == Some(i) && self.scroll_to_cur() {
-                    r.scroll_to_me(None);
-                }
-            }
-        });
-        if let Some(i) = pick {
-            if self.edit_dirty {
-                self.warn("The edited data of this specimen were not saved (Edit data > Save).");
-            }
-            self.select_file(i);
-        }
-        if ui.add_sized([ui.available_width(), 26.0], egui::Button::new("Refresh file list")).clicked() {
-            self.refresh_file_list();
-        }
-    }
-
-    fn scroll_to_cur(&self) -> bool {
-        false
     }
 
     // ------------------------------------------------------------ drawing helpers
