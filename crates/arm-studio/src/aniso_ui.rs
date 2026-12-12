@@ -44,6 +44,10 @@ pub struct Aniso {
     /// the out-of-phase AMS is compared instead of the in-phase AMS (key W)
     pub out_phase: bool,
     pub scroll_cur: bool,
+    /// tensors whose markers sat inside the last released rubber band; their axes light up on the net
+    pub picked: Vec<usize>,
+    /// where a rubber-band drag on this page's net went down (None when no drag is running)
+    pub net_press: Option<egui::Pos2>,
     oop_hint: Option<Rect>,
     pub msg: Option<String>,
 }
@@ -115,6 +119,9 @@ impl Aniso {
     /// named in the message). Same-named specimens of different files stay apart. The AMS file of each JR6 file is
     /// looked for next to it, in the core's AMS folder, or by specimen names.
     pub fn load(&mut self, files: Vec<PathBuf>, prefs: &Prefs) {
+        // tensor indices move with the list, so a selection on the old list means nothing any more
+        self.picked.clear();
+        self.net_press = None;
         let mut errs = vec![];
         let mut tensors = vec![];
         let mut src = vec![];
@@ -345,6 +352,13 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
             ui.checkbox(&mut a.hide_ams, "Hide AMS");
             ui.separator();
             phase_buttons(a, ui, prefs);
+            if !a.picked.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(format!("Selected (n={})", a.picked.len())).strong());
+                if ui.small_button("clear").on_hover_text("Drop the rubber-band selection on this net").clicked() {
+                    a.picked.clear();
+                }
+            }
         });
         let rect = ui.available_rect_before_wrap();
         out = Some(rect);
@@ -398,7 +412,7 @@ fn phase_buttons(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs) {
     }
 }
 
-fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
+fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
     ui.painter().rect(rect, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
     let p = ui.painter_at(rect);
     let net = plots::Net::in_rect(rect.shrink2(Vec2::new(0.0, 14.0)), prefs.proj);
@@ -422,6 +436,8 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
     if a.tensors.is_empty() {
         return;
     }
+    // every marker drawn here reports where it landed, so the rubber band and the Alt + hover label can use it
+    let mut hits: Vec<(egui::Pos2, u8, usize, usize)> = vec![];
     let list: Vec<usize> = if a.all { (0..a.tensors.len()).collect() } else { vec![a.cur.min(a.tensors.len() - 1)] };
     for &i in &list {
         let m = a.matrix(i);
@@ -432,18 +448,56 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
                 let (_, v) = s.axes_of(a.out_phase);
                 for k in 0..3 {
                     let (q, _) = net.pos(lower(mat_vec(&m, v[k])));
-                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg, false);
+                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg, a.picked.contains(&i));
+                    hits.push((q, 4, i, k));
                 }
             }
         }
         let t = &a.tensors[i];
         for k in 0..3 {
             let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[k])));
-            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg, false);
+            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg, a.picked.contains(&i));
+            hits.push((q, 1, i, k));
         }
         if a.all && i == a.cur {
             let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[0])));
             plots::text(&p, q + Vec2::new(8.0, -8.0), Align2::LEFT_BOTTOM, a.label(i), 11.0, pal.fg);
+        }
+    }
+    // the pointer: rubber band selects specimens (like every other net), Alt + hover labels the nearest marker
+    let mods = ui.input(|i| i.modifiers);
+    let resp = ui
+        .interact(rect, ui.scope_id().with(("aniso_band", rect.min.x.to_bits() ^ rect.min.y.to_bits())), egui::Sense::drag())
+        .on_hover_text(
+            "Drag a rectangle to select the specimens inside it (it replaces the selection and their axes light up). Ctrl picks only the specimen's own markers (remanence axes, measured directions), Alt only the AMS comparison axes; with no modifier both count. Alt + hover labels the nearest marker.",
+        );
+    if resp.drag_started() {
+        a.net_press = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos());
+    }
+    let hover = ui.input(|i| i.pointer.hover_pos());
+    if let Some(a0) = a.net_press {
+        if resp.dragged() {
+            if let Some(b) = ui.input(|i| i.pointer.latest_pos()) {
+                plots::band_rect(&p, egui::Rect::from_two_pos(a0, b), pal.sel);
+            }
+        } else if resp.drag_stopped() {
+            a.net_press = None;
+            if let Some(b) = ui.input(|i| i.pointer.latest_pos()) {
+                let r = egui::Rect::from_two_pos(a0, b);
+                if (a0 - b).length() > 4.0 {
+                    a.picked = crate::app::band_pick(&hits, r, crate::app::band_mask(mods));
+                }
+            }
+        }
+    }
+    if mods.alt {
+        if let Some(nearest) = crate::app::nearest_hit(&hits, hover) {
+            let text = match nearest.1 {
+                4 => format!("{}  K{} AMS ({})", a.label(nearest.2), nearest.3 + 1, if a.out_phase { "out-of-phase" } else { "in-phase" }),
+                1 if nearest.3 == usize::MAX => format!("{}  measured remanence", a.label(nearest.2)),
+                _ => format!("{}  K{} remanence", a.label(nearest.2), nearest.3 + 1),
+            };
+            plots::label_box(&p, rect, nearest.0, text, pal);
         }
     }
     if !a.all {
@@ -453,6 +507,7 @@ fn net(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
         for meas in a.tensors[i].measurements.iter().filter(|x| x.used) {
             let (q, down) = net.pos(mat_vec(&m, meas.vector));
             plots::marker(&p, q, 2.6, Marker::Circle, pal.weak, down, pal.bg, false);
+            hits.push((q, 1, i, usize::MAX));
         }
     }
 }

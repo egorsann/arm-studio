@@ -396,7 +396,7 @@ pub fn fmt_di(v: Option<V3>) -> (String, String) {
 
 /// Which marker kinds a rubber band may touch: no modifier = record directions + saved analyses;
 /// Ctrl = record directions only; Alt = saved analyses only (the Alt key is also the hover-label key).
-fn band_mask(m: egui::Modifiers) -> [bool; 2] {
+pub fn band_mask(m: egui::Modifiers) -> [bool; 2] {
     let (c, a) = (m.ctrl || m.command, m.alt);
     if !(c || a) {
         [true, true]
@@ -429,7 +429,7 @@ pub fn band_pick(hits: &[(Pos2, u8, usize, usize)], r: Rect, mask: [bool; 2]) ->
 }
 
 /// The nearest marker to `at` within 12 px (for the Alt + hover label).
-fn nearest_hit(hits: &[(Pos2, u8, usize, usize)], at: Option<Pos2>) -> Option<&(Pos2, u8, usize, usize)> {
+pub fn nearest_hit(hits: &[(Pos2, u8, usize, usize)], at: Option<Pos2>) -> Option<&(Pos2, u8, usize, usize)> {
     let at = at?;
     hits.iter()
         .filter(|(q, _, _, _)| q.distance(at) < 12.0)

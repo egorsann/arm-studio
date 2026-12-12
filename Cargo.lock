@@ -208,14 +208,14 @@ dependencies = [
 
 [[package]]
 name = "arm-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "arm-studio"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arm-core",
  "eframe",

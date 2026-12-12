@@ -100,6 +100,17 @@ impl Harness {
                 assert!(crate::app::band_pick(&hits, r, [false, true]).is_empty());
             });
         }
+        {
+            // the anisotropy page's net uses the same picker: its hits carry a tensor index and an axis kind,
+            // bit 1 for the specimen's own markers and bit 4 for the AMS comparison axes
+            let ahits = vec![(Pos2::new(10.0, 10.0), 1u8, 2usize, 0usize), (Pos2::new(500.0, 500.0), 4, 5, 1), (Pos2::new(20.0, 30.0), 1, 2, usize::MAX)];
+            let ar = Rect::from_two_pos(Pos2::ZERO, Pos2::new(60.0, 60.0));
+            h.step("the anisotropy net's rubber band picks the tensors inside it", move |_| {
+                assert_eq!(crate::app::band_pick(&ahits, ar, [true, true]), vec![2]);
+                assert_eq!(crate::app::band_pick(&ahits, ar, [false, true]), Vec::<usize>::new());
+                assert!(crate::app::nearest_hit(&ahits, Some(Pos2::new(15.0, 15.0))).is_some());
+            });
+        }
         h.walk();
         h
     }
