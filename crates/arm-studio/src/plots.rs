@@ -89,6 +89,24 @@ pub enum Marker {
 }
 
 /// A marker; `filled = false` draws it open (upper hemisphere in a spherical projection).
+/// The rubber-band rectangle of a drag select (AMS Studio basic), drawn over whatever is inside `r`.
+pub fn band_rect(p: &Painter, r: Rect, col: Color32) {
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
+}
+
+/// A small label box next to a marker (Alt + hover), kept inside `bounds` (ported from AMS Studio).
+pub fn label_box(p: &Painter, bounds: Rect, at: Pos2, text: String, pal: &Pal) {
+    let galley = p.layout_no_wrap(text, egui::FontId::proportional(12.5), pal.fg);
+    let size = galley.size() + Vec2::new(12.0, 6.0);
+    let mut pos = at + Vec2::new(11.0, -size.y - 6.0);
+    pos.x = pos.x.min(bounds.max.x - size.x - 2.0).max(bounds.min.x + 2.0);
+    pos.y = pos.y.max(bounds.min.y + 2.0).min(bounds.max.y - size.y - 2.0);
+    let r = Rect::from_min_size(pos, size);
+    p.rect(r, 4.0, pal.bg.gamma_multiply(0.92), Stroke::new(1.0, pal.weak), egui::StrokeKind::Inside);
+    p.galley(pos + Vec2::new(6.0, 3.0), galley, pal.fg);
+    p.circle_stroke(at, 7.5, Stroke::new(1.6, pal.sel));
+}
+
 pub fn marker(p: &Painter, c: Pos2, r: f32, m: Marker, col: Color32, filled: bool, bg: Color32, sel: bool) {
     // a selected marker is filled bright yellow with a wider orange border (the AMS Studio scheme)
     let (r, st_w, fill) = if sel {

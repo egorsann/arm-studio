@@ -86,6 +86,20 @@ impl Harness {
                 None => h.step("the last session comes back (file and page)", |_| panic!("no jr6/rs3 in the demo folder")),
             }
         }
+        // ---- the rubber band picks the markers inside it, narrowed by the modifier (pure check)
+        {
+            let hits = vec![
+                (egui::pos2(10.0, 10.0), 1u8, 3usize, 0usize),
+                (egui::pos2(50.0, 50.0), 1, 7, 1),
+                (egui::pos2(50.0, 50.0), 8, usize::MAX, usize::MAX),
+            ];
+            let r = egui::Rect::from_two_pos(egui::pos2(0.0, 0.0), egui::pos2(60.0, 60.0));
+            h.step("the rubber band picks what is inside it", move |_| {
+                assert_eq!(crate::app::band_pick(&hits, r, [true, true]), vec![3, 7]);
+                assert_eq!(crate::app::band_pick(&hits, r, [true, false]), vec![3, 7]);
+                assert!(crate::app::band_pick(&hits, r, [false, true]).is_empty());
+            });
+        }
         h.walk();
         h
     }

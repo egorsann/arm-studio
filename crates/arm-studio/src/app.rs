@@ -194,6 +194,8 @@ pub struct App {
 
     // record selection of the current specimen (indices into records)
     pub sel: Vec<bool>,
+    /// where a rubber-band drag on a stereonet went down (None when no drag is running)
+    net_press: Option<Pos2>,
     pub sel_anchor: Option<usize>,
     pub lim: (Option<usize>, Option<usize>),
     pub include_origin: bool,
@@ -392,6 +394,48 @@ pub fn fmt_di(v: Option<V3>) -> (String, String) {
     }
 }
 
+/// Which marker kinds a rubber band may touch: no modifier = record directions + saved analyses;
+/// Ctrl = record directions only; Alt = saved analyses only (the Alt key is also the hover-label key).
+fn band_mask(m: egui::Modifiers) -> [bool; 2] {
+    let (c, a) = (m.ctrl || m.command, m.alt);
+    if !(c || a) {
+        [true, true]
+    } else {
+        [c, a]
+    }
+}
+
+/// Kind bits of the markers: 1 record direction, 2 great circle, 4 single-step fit, 8 fit result.
+fn band_wants(bits: u8, mask: [bool; 2]) -> bool {
+    if bits & 1 != 0 {
+        mask[0]
+    } else if bits & 6 != 0 {
+        mask[1]
+    } else {
+        false // fit results are not records; they only carry labels
+    }
+}
+
+/// The record indices whose markers of the allowed kinds sit inside the released band, sorted.
+pub fn band_pick(hits: &[(Pos2, u8, usize, usize)], r: Rect, mask: [bool; 2]) -> Vec<usize> {
+    let mut out: Vec<usize> = vec![];
+    for (q, _bits, rec, _k) in hits.iter().filter(|(_, b, _, _)| band_wants(*b, mask)) {
+        if r.contains(*q) && !out.contains(rec) && *rec != usize::MAX {
+            out.push(*rec);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The nearest marker to `at` within 12 px (for the Alt + hover label).
+fn nearest_hit(hits: &[(Pos2, u8, usize, usize)], at: Option<Pos2>) -> Option<&(Pos2, u8, usize, usize)> {
+    let at = at?;
+    hits.iter()
+        .filter(|(q, _, _, _)| q.distance(at) < 12.0)
+        .min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)))
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>) -> App {
         let prefs = Prefs::load();
@@ -426,6 +470,7 @@ impl App {
             br_error: None,
             edit_dirty: false,
             sel: vec![],
+            net_press: None,
             sel_anchor: None,
             lim: (None, None),
             include_origin: false,
@@ -1787,15 +1832,18 @@ impl App {
         (d, v, s)
     }
 
-    /// Spherical projection of the demagnetization path with analyses on top.
-    fn net_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool) {
+    /// Spherical projection of the demagnetization path with analyses on top. The window also takes the pointer:
+    /// a drag draws a rubber band that selects the markers inside it (the AMS Studio basics).
+    fn net_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool) {
         let pal = self.pal();
         let p = ui.painter_at(rect);
         let net = plots::Net::in_rect(rect, self.prefs.proj);
         let geo = c != Coord::Spec;
         net.frame(&p, &pal, if geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
         plots::hemisphere_legend(&p, rect, &pal);
-        let (_, v, s) = self.demag_data(sp, c);
+        let (di, v, s) = self.demag_data(sp, c);
+        // what the pointer can touch: (screen position, kind bits, record index, step along the path)
+        let mut hits: Vec<(Pos2, u8, usize, usize)> = vec![];
         net.path(&p, &v, pal.weak);
         if show_saved {
             for (i, r) in sp.records.iter().enumerate() {
@@ -1807,10 +1855,12 @@ impl App {
                     net.great_circle(&p, d, pal.saved, 1.4);
                     let (q, down) = net.pos(d);
                     plots::marker(&p, q, 4.5, Marker::Square, pal.saved, down, pal.bg, false);
+                    hits.push((q, 2, i, i));
                 } else {
                     net.small_circle(&p, d, r.prec, pal.saved, 1.2);
                     let (q, down) = net.pos(d);
                     plots::marker(&p, q, 4.8, Marker::Square, pal.saved, down, pal.bg, false);
+                    hits.push((q, 4, i, i));
                 }
             }
         }
@@ -1821,6 +1871,7 @@ impl App {
             if k == 0 {
                 plots::cross(&p, q, 9.0, col);
             }
+            hits.push((q, 1, di[k], k));
         }
         let m = sp.header.orient.matrix(c).unwrap_or(I3);
         if let Some(f) = self.pca_result() {
@@ -1828,6 +1879,7 @@ impl App {
             net.small_circle(&p, d, f.mad, pal.fit, 1.6);
             let (q, down) = net.pos(d);
             plots::marker(&p, q, 5.0, Marker::Square, pal.fit, down, pal.bg, false);
+            hits.push((q, 8, usize::MAX, usize::MAX));
         }
         if gc_view || show_saved {
             match self.gc {
@@ -1836,6 +1888,7 @@ impl App {
                     net.great_circle(&p, d, pal.fit, 1.8);
                     let (q, down) = net.pos(d);
                     plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg, false);
+                    hits.push((q, 8, usize::MAX, usize::MAX));
                 }
                 Some(GcResult::Mean(f)) => {
                     let d = mat_vec(&m, f.dir);
@@ -1843,8 +1896,51 @@ impl App {
                     let (q, down) = net.pos(d);
                     plots::marker(&p, q, 6.0, Marker::Square, pal.fit, down, pal.bg, false);
                     plots::cross(&p, q, 9.0, pal.fit);
+                    hits.push((q, 8, usize::MAX, usize::MAX));
                 }
                 None => {}
+            }
+        }
+
+        // ---- the pointer basics AMS Studio has: rubber-band drag select and Alt + hover labels
+        let mods = ui.input(|i| i.modifiers);
+        let resp = ui
+            .interact(rect, ui.scope_id().with(("net_band", rect.min.x.to_bits() ^ rect.min.y.to_bits())), Sense::drag())
+            .on_hover_text(
+                "Drag a rectangle to select the directions inside it (it replaces the current selection). Ctrl picks only the demagnetization directions, Alt only the saved analyses; with no modifier both count. Alt + hover labels the nearest marker.",
+            );
+        if resp.drag_started() {
+            self.net_press = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos());
+        }
+        let hover = ui.input(|i| i.pointer.hover_pos());
+        if let Some(a) = self.net_press {
+            if resp.dragged() {
+                if let Some(b) = ui.input(|i| i.pointer.latest_pos()) {
+                    plots::band_rect(&p, Rect::from_two_pos(a, b), pal.sel);
+                }
+            } else if resp.drag_stopped() {
+                self.net_press = None;
+                if let Some(b) = ui.input(|i| i.pointer.latest_pos()) {
+                    let r = Rect::from_two_pos(a, b);
+                    if (a - b).length() > 4.0 {
+                        let picked = band_pick(&hits, r, band_mask(mods));
+                        self.sel.resize(sp.records.len(), false);
+                        for i in 0..sp.records.len() {
+                            self.sel[i] = picked.contains(&i);
+                        }
+                    }
+                }
+            }
+        }
+        if mods.alt {
+            if let Some(nearest) = nearest_hit(&hits, hover) {
+                let text = match nearest.1 {
+                    1 => format!("{}  step {}", sp.header.name, nearest.3 + 1),
+                    2 => format!("{}  great circle", sp.header.name),
+                    4 => format!("{}  single-step fit", sp.header.name),
+                    _ => format!("{}  fit result", sp.header.name),
+                };
+                plots::label_box(&p, rect, nearest.0, text, &pal);
             }
         }
     }
