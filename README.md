@@ -31,6 +31,13 @@
 * **Tools**: coordinate system rotation, plane from two lineations, angle between vectors, magnetic inclination, VGP
   calculator; Geological file editor; Settings (projection, Zijderveld orientation, symbols in step names, default
   orientation parameters, default site, startup update check).
+* **The window shell**: two trees on the left - the collection (the folder and its specimen files with their cube counts)
+  and the sub-specimens of the open file (sort icons, filter box, *Selected only*, ctrl-click adds or removes a cube from
+  the selection, double click opens the Specimen plots page); a chip row at the bottom holding the coordinate systems as
+  chips, the current cube's facts (records and selected counts) and the two import buttons; the four pages as tabs under
+  the menu bar (*Specimen plots*, *Set plots*, *Group statistics*, *Anisotropy*). The records table is a window of its own
+  under **Tools > Specimen records table** (`win:records` in `ARM_STUDIO_SCRIPT`). Tree widths and the collapsed state are
+  remembered in the preferences; Group statistics can restrict itself to the tree selection (*Selection only*).
 
 ## Run it
 

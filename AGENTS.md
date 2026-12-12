@@ -36,6 +36,8 @@ crates/arm-studio/    egui 0.37 app
   src/script.rs       ARM_STUDIO_SCRIPT test driver (off-screen runs, screenshots)
   src/selftest.rs     --selftest: headless walk of every page plus a monkey, behind the panic guard
   src/shot.rs         Graphics > Save graphics to file: panes re-drawn at 72-2400 dpi (pHYs in the PNG)
+  src/collection.rs   pure selection helpers for the sub-specimen tree: order, filter match, stepped index
+  src/trees.rs        the paired left trees: collection files with (n=) counts; cubes with sort / filter / selection
   src/util.rs         clamp_safe and friends: bounds that survive NaN and reversed ranges
   src/crash.rs        panic hook: crash.log, message instead of a closed window
   src/icon.rs         application icon (`arm-studio --write-icons assets`)
