@@ -12,6 +12,14 @@ use arm_core::stats::{self, Fisher};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use std::path::{Path, PathBuf};
 
+/// The page tabs of the strip under the menu bar, in order.
+pub const MODE_TABS: &[(Mode, &str)] = &[
+    (Mode::Preview, "Specimen plots"),
+    (Mode::Browser, "Set plots"),
+    (Mode::Group, "Group statistics"),
+    (Mode::Aniso, "Anisotropy"),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Preview,
@@ -1164,17 +1172,28 @@ impl App {
                     self.prefs.save();
                 }
             });
-            ui.add_space(24.0);
-            for (m, l) in [(Mode::Preview, "Preview"), (Mode::Browser, "Browser"), (Mode::Group, "Group statistics"), (Mode::Aniso, "Anisotropy")] {
+            self.update_indicator(ui);
+        });
+    }
+
+    /// The page tabs as their own card-style strip under the menu bar (they used to be small buttons squeezed in
+    /// beside the menus); the labels say what each page is.
+    fn page_tab_strip(&mut self, ui: &mut Ui) {
+        let frame = egui::Frame::group(ui.style()).fill(ui.visuals().panel_fill).inner_margin(4.0);
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+            for &(m, l) in crate::app::MODE_TABS {
                 if m == Mode::Preview && self.pv_specs.is_empty() {
                     continue;
                 }
-                if ui.add(egui::Button::selectable(self.mode == m, l)).clicked() {
+                let sel = self.mode == m;
+                let btn = egui::Button::selectable(sel, RichText::new(l).strong());
+                if ui.add(btn).clicked() {
                     self.mode = m;
                     self.specimen_changed();
                 }
             }
-            self.update_indicator(ui);
+            });
         });
     }
 
@@ -1342,6 +1361,7 @@ impl App {
         }
         self.shortcuts(&ctx);
         egui::Panel::top("menubar").show(ui, |ui| self.menubar(ui));
+        egui::Panel::top("pagetabs").show_separator_line(true).show(ui, |ui| self.page_tab_strip(ui));
         if matches!(self.mode, Mode::Preview | Mode::Browser) {
             egui::Panel::bottom("chips").show_separator_line(false).show(ui, |ui| self.chip_row(ui));
             egui::Panel::bottom("infobar").show(ui, |ui| self.info_bar(ui));
