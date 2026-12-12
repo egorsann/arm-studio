@@ -2,6 +2,7 @@
 //! No GUI code here; everything is testable.
 
 pub mod aniso;
+pub mod demo;
 pub mod dir;
 pub mod fit;
 pub mod ged;

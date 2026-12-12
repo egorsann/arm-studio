@@ -57,6 +57,31 @@ pub enum Shot {
     Export,
 }
 
+/// The plot panes of a page: the Save Graphics window lists them and its high-dpi pictures redraw them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PlotTag {
+    Stereo,
+    Zijd,
+    Decay,
+    Susc,
+    ModuleTab,
+}
+
+/// A short non-blocking notice at the top right (the AMS Studio pattern); it fades by itself.
+#[derive(Clone)]
+pub struct Notice {
+    pub msg: String,
+    pub kind: NoticeKind,
+    pub t0: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Warn,
+    Err,
+}
+
 pub struct App {
     pub prefs: Prefs,
     pub mode: Mode,
@@ -109,6 +134,20 @@ pub struct App {
     pub confirm_browse: Option<PathBuf>,
     pub shot: Option<Shot>,
     pub shot_rect: Option<Rect>,
+    /// the plot panes drawn this frame (tag and inner rectangle), for the Save Graphics window
+    pub plot_marks: Vec<(PlotTag, Rect)>,
+    /// per pane of the Save Graphics window: (pane, ticked, dpi)
+    pub export_cfg: Vec<(PlotTag, bool, f32)>,
+    /// the non-blocking notice of the top right
+    pub notice: Option<Notice>,
+    /// the wgpu renderer of the window, for the high-dpi pictures
+    pub wgpu_rs: Option<eframe::egui_wgpu::RenderState>,
+    /// the Save Graphics To File window is open
+    pub shot_dlg: bool,
+    /// logarithmic axes of the module plot (Browser tab) and of the Preview decay plot
+    pub module_log_x: bool,
+    pub module_log_y: bool,
+    pub decay_log_y: bool,
     pub shot_slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
     pub shot_pending: Option<(Shot, Rect, f32)>,
     pub prefs_saved: Prefs,
@@ -116,6 +155,15 @@ pub struct App {
     pub script: crate::script::Script,
     pub up: crate::update::Updater,
     pub update_started: bool,
+}
+
+/// The colour of a notice kind.
+pub fn notice_color(kind: NoticeKind) -> Color32 {
+    match kind {
+        NoticeKind::Info => Color32::from_rgb(106, 160, 255),
+        NoticeKind::Warn => Color32::from_rgb(214, 150, 40),
+        NoticeKind::Err => Color32::from_rgb(214, 70, 70),
+    }
 }
 
 pub fn apply_style(ctx: &egui::Context, dark: bool) {
@@ -281,6 +329,14 @@ impl App {
             confirm_browse: None,
             shot: None,
             shot_rect: None,
+            plot_marks: vec![],
+            export_cfg: vec![],
+            notice: None,
+            wgpu_rs: None,
+            shot_dlg: false,
+            module_log_x: false,
+            module_log_y: false,
+            decay_log_y: false,
             shot_slot: Default::default(),
             shot_pending: None,
             last_size: None,
@@ -360,7 +416,7 @@ impl App {
 
     /// Called when another specimen is shown: the selection keeps the same records (by position) as in Remasoft,
     /// limited to the new record count.
-    fn specimen_changed(&mut self) {
+    pub fn specimen_changed(&mut self) {
         let n = self.cur_spec().map_or(0, |s| s.records.len());
         self.sel.resize(n, false);
         self.reset_analysis();
@@ -450,7 +506,7 @@ impl App {
             let (p, g) = ged.remove(0);
             self.tools.open_ged(Some(p), g);
             if !errs.is_empty() {
-                self.info = Some(errs.join("\n"));
+                self.err(errs.join("\n"));
             }
             return;
         }
@@ -460,14 +516,14 @@ impl App {
             if specs.is_empty() {
                 self.mode = Mode::Aniso;
                 if !errs.is_empty() {
-                    self.info = Some(errs.join("\n"));
+                    self.err(errs.join("\n"));
                 }
                 return;
             }
-            errs.push(format!("Remanence anisotropy runs (n={n_aniso}) were opened on the Anisotropy page."));
+            self.note(format!("Remanence anisotropy runs (n={n_aniso}) were opened on the Anisotropy page."));
         }
         if !errs.is_empty() {
-            self.info = Some(errs.join("\n"));
+            self.err(errs.join("\n"));
         }
         if specs.is_empty() {
             return;
@@ -491,7 +547,7 @@ impl App {
         let Some(dir) = dlg.pick_folder() else { return };
         // never into the folder of the JR6 files: those stay untouched
         if self.pv_files.iter().any(|f| f.parent() == Some(dir.as_path())) {
-            self.info = Some("The specimen files are not written into the folder of the JR6 data files, which stays as it is. Please choose or create another folder (for example a sibling folder ..._rs3).".into());
+            self.warn("The specimen files are not written into the folder of the JR6 data files, which stays as it is. Please choose or create another folder (for example a sibling folder ..._rs3).");
             return;
         }
         let mut written = 0;
@@ -516,7 +572,7 @@ impl App {
                 if overwritten > 0 { format!(", of which {overwritten} replaced files of the same name") } else { String::new() }
             ));
         } else {
-            self.info = Some(errs.join("\n"));
+            self.err(errs.join("\n"));
         }
     }
 
@@ -640,7 +696,7 @@ impl App {
         let Some(p) = self.br_files.get(i).cloned() else { return };
         match arm_core::rs3::write_file(&p, &sp) {
             Ok(()) => self.edit_dirty = false,
-            Err(e) => self.info = Some(format!("{}: {e}", p.display())),
+            Err(e) => self.err(format!("{}: {e}", p.display())),
         }
     }
 
@@ -730,7 +786,7 @@ impl App {
         self.pca = fit::line_fit(&pts, anchor);
         self.pca_reversed = false;
         if self.pca.is_none() {
-            self.info = Some("Select at least two demagnetization steps (the limits) first.".into());
+            self.warn("Select at least two demagnetization steps (the limits) first.");
         }
     }
 
@@ -747,7 +803,7 @@ impl App {
             self.gc = fit::plane_fit(&pts, self.gc_normalized).map(GcResult::Plane);
         }
         if self.gc.is_none() {
-            self.info = Some("Select at least two demagnetization steps (the limits) first.".into());
+            self.warn("Select at least two demagnetization steps (the limits) first.");
         }
     }
 
@@ -760,7 +816,7 @@ impl App {
     pub fn append_pca(&mut self) {
         let Some(f) = self.pca_result() else { return };
         if self.pca_name.trim().is_empty() {
-            self.info = Some("No component name inserted!".into());
+            self.warn("No component name inserted!");
             return;
         }
         let (l1, mut l2) = self.limit_names();
@@ -779,7 +835,7 @@ impl App {
     pub fn append_gc(&mut self) {
         let Some(g) = self.gc else { return };
         if self.gc_name.trim().is_empty() {
-            self.info = Some("No component name inserted!".into());
+            self.warn("No component name inserted!");
             return;
         }
         let (l1, l2) = self.limit_names();
@@ -1011,8 +1067,8 @@ impl App {
                 }
             });
             ui.menu_button("Graphics", |ui| {
-                if item(ui, "Export (PNG) ...", "Ctrl+E", true) {
-                    self.shot = Some(Shot::Export);
+                if item(ui, "Save graphics to file ...", "Ctrl+E", true) {
+                    self.shot_dlg = true;
                 }
                 if item(ui, "Copy to clipboard", "", true) {
                     self.shot = Some(Shot::Copy);
@@ -1096,6 +1152,12 @@ impl App {
             sepa(ui);
             let p = o.params.p;
             ui.label(format!("Orientation parameters: {} {} {} {}", p[0], p[1], p[2], p[3]));
+            if let Some(n) = self.notice.as_ref() {
+                sepa(ui);
+                let first = n.msg.lines().next().unwrap_or("").to_string();
+                let s = if first.chars().count() > 90 { format!("{}\u{2026}", first.chars().take(90).collect::<String>()) } else { first };
+                ui.label(RichText::new(s).color(notice_color(n.kind)).small());
+            }
         });
     }
 
@@ -1145,8 +1207,20 @@ impl App {
         }
     }
 
+    /// One frame behind the panic guard: a step that panics is stopped and reported, the program carries on. The
+    /// headless self-test drives the same function (`selftest.rs`).
+    pub fn frame_guarded(&mut self, ui: &mut Ui) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.ui_root(ui)));
+        if r.is_err() {
+            let msg = crate::crash::take_last().unwrap_or_else(|| "unknown error".into());
+            self.info = Some(format!("Something went wrong and the step was stopped; the program is still running and no file was changed.\n\n{msg}"));
+            self.tools = Default::default();
+        }
+    }
+
     pub fn ui_root(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.plot_marks.clear();
         self.up.poll();
         if !self.update_started {
             self.update_started = true;
@@ -1176,6 +1250,8 @@ impl App {
         }
         let pal = self.pal();
         crate::tools::windows(self, &ctx, &pal);
+        self.notice_card(&ctx);
+        crate::shot::window(self, &ctx);
         self.messages(&ctx);
         self.update_window(&ctx);
         self.handle_shot(&ctx);
@@ -1232,6 +1308,116 @@ impl App {
         }
     }
 
+    /// A short non-blocking notice at the top right (the AMS Studio pattern): it fades by itself.
+    pub fn note(&mut self, msg: impl ToString) {
+        self.notice = Some(Notice { msg: msg.to_string(), kind: NoticeKind::Info, t0: 0.0 });
+    }
+    pub fn warn(&mut self, msg: impl ToString) {
+        self.notice = Some(Notice { msg: msg.to_string(), kind: NoticeKind::Warn, t0: 0.0 });
+    }
+    pub fn err(&mut self, msg: impl ToString) {
+        self.notice = Some(Notice { msg: msg.to_string(), kind: NoticeKind::Err, t0: 0.0 });
+    }
+
+    /// One plot pane as a card like the ones of AMS Studio: rounded frame, a header with the title and an (i) icon
+    /// explaining it. Returns the inner rectangle the drawing code gets; it is recorded for Save Graphics To File.
+    pub fn card(&mut self, ui: &mut Ui, tag: PlotTag, rect: Rect) -> Rect {
+        let pal = self.pal();
+        plots::card_painter(ui.painter(), rect, &pal);
+        let head = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.min.y + 24.0));
+        let (title, hint) = self.card_meta(tag);
+        plots::text_bold(ui.painter(), head.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, title, 12.5, pal.fg);
+        let icon_rect = Rect::from_min_max(Pos2::new(rect.right() - 26.0, head.min.y), Pos2::new(rect.right(), head.max.y));
+        let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(icon_rect).scope_id(ui.scope_id().with(("arm_card_head", tag))));
+        hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            info_icon(ui, &hint);
+        });
+        // the plot area is the card minus its header strip and a one point border
+        let inner = Rect::from_min_max(Pos2::new(rect.min.x + 1.0, head.max.y + 1.0), rect.max - Vec2::new(1.0, 1.0));
+        self.plot_marks.push((tag, inner));
+        inner
+    }
+
+    /// Title and hover explanation of a card, from the state of the window at this moment.
+    pub fn card_meta(&self, tag: PlotTag) -> (String, String) {
+        let proj = self.prefs.proj.label();
+        let cname = self.cur_spec().map(|s| self.eff_coord(s)).unwrap_or(self.coord);
+        match tag {
+            PlotTag::Stereo => ("Stereonet".into(), format!("The demagnetization path in {} coordinates, projected with {}. Filled markers lie in the lower hemisphere, open ones in the upper; the first step carries a cross. Small circles and squares are the saved PCA lines and great circles.", cname.long(), proj)),
+            PlotTag::Zijd => ("Zijderveld".into(), format!("The horizontal and the vertical projection of the same vectors ({} plane, {}), as set in Settings. Drag a rectangle to zoom, click the diagram to restore.", if self.prefs.zijd.vertical_we { "vertical W-E" } else { "vertical N-S" }, if self.prefs.zijd.north_top { "north up" } else { "east up" })),
+            PlotTag::Decay => ("M / Mmax decay".into(), "The norm of the natural remanence divided by its largest value, against the step. Log y shows decades; the components and K/Kmax can be added on the Module plot tab.".to_string()),
+            PlotTag::Susc => ("Susceptibility".into(), "k against the step, or the table of every record: double-click the pane to switch. The unit is the one set in Settings.".to_string()),
+            PlotTag::ModuleTab => ("M / Mmax vs step".into(), "M, Mx, My, Mz and K/Kmax against the step, with a cursor read-out below; click the pane to keep the cross hair. The log axes show decades instead of linear steps.".to_string()),
+        }
+    }
+
+    /// The module plot series of the Preview window (M alone, or M and the components with MXYZ).
+    fn preview_module_show(&self, preview: bool) -> [bool; 5] {
+        if preview && self.preview_mxyz {
+            [true, true, true, true, false]
+        } else {
+            [true, false, false, false, false]
+        }
+    }
+
+    /// One pane of the Save Graphics window drawn again at high dpi: the same code as on screen.
+    pub fn draw_mark(&mut self, ui: &mut Ui, tag: PlotTag, inner: Rect) {
+        let Some(sp) = self.cur_spec().cloned() else { return };
+        let c = self.eff_coord(&sp);
+        match tag {
+            PlotTag::Stereo => {
+                self.net_plot(ui, inner, &sp, c, true, false);
+            }
+            PlotTag::Zijd => {
+                self.zijd_plot(ui, inner, &sp, c, false);
+            }
+            PlotTag::Decay => {
+                let show = self.preview_module_show(true);
+                self.module_plot(ui, inner, &sp, c, show, true, [false, self.decay_log_y]);
+            }
+            PlotTag::Susc => {
+                self.susc_plot(ui, inner, &sp, c);
+            }
+            PlotTag::ModuleTab => {
+                self.module_plot(ui, inner, &sp, c, self.module_show, false, [self.module_log_x, self.module_log_y]);
+            }
+        }
+    }
+
+    /// The notice card at the top right: it fades by itself after eight seconds and a click on its cross hides it.
+    fn notice_card(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time as f64);
+        if let Some(n) = self.notice.as_mut() {
+            if n.t0 <= 0.5 {
+                n.t0 = now;
+            } else if now - n.t0 > 8.0 {
+                self.notice = None;
+                return;
+            }
+        }
+        let Some(Notice { msg, kind, .. }) = self.notice.clone() else { return };
+        let col = notice_color(kind);
+        let mut gone = false;
+        egui::Area::new(egui::Id::unique("arm_notice_card"))
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 34.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::group(ui.style()).fill(ui.visuals().panel_fill).stroke(Stroke::new(1.4, col)).inner_margin(8.0);
+                frame.show(ui, |ui| {
+                    ui.set_max_width(430.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&msg).color(col));
+                        if ui.small_button("\u{2715}").on_hover_text("Hide the notice").clicked() {
+                            gone = true;
+                        }
+                    });
+                });
+            });
+        if gone {
+            self.notice = None;
+        }
+    }
+
     fn handle_shot(&mut self, ctx: &egui::Context) {
         if let Some(kind) = self.shot.take() {
             if let Some(r) = self.shot_rect {
@@ -1275,7 +1461,7 @@ impl App {
                             buf.put_pixel((i % w) as u32, (i / w) as u32, image::Rgba([r, g, b, a]));
                         }
                         if let Err(e) = buf.save(&p) {
-                            self.info = Some(format!("{}: {e}", p.display()));
+                            self.err(format!("{}: {e}", p.display()));
                         }
                     }
                 }
@@ -1442,7 +1628,7 @@ impl App {
         });
         if let Some(i) = pick {
             if self.edit_dirty {
-                self.info = Some("The edited data of this specimen were not saved (Edit data > Save).".into());
+                self.warn("The edited data of this specimen were not saved (Edit data > Save).");
             }
             self.select_file(i);
         }
@@ -1465,21 +1651,13 @@ impl App {
         (d, v, s)
     }
 
-    fn frame_rect(&self, ui: &Ui, r: Rect) {
-        let pal = self.pal();
-        ui.painter().rect(r, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
-    }
-
     /// Spherical projection of the demagnetization path with analyses on top.
     fn net_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool) {
         let pal = self.pal();
-        self.frame_rect(ui, rect);
         let p = ui.painter_at(rect);
         let net = plots::Net::in_rect(rect, self.prefs.proj);
         let geo = c != Coord::Spec;
         net.frame(&p, &pal, if geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
-        plots::text_bold(&p, rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, c.plot_title(), 12.5, pal.fg);
-        plots::text(&p, rect.left_top() + Vec2::new(10.0, 28.0), Align2::LEFT_TOP, self.prefs.proj.label(), 11.5, pal.weak);
         plots::hemisphere_legend(&p, rect, &pal);
         let (_, v, s) = self.demag_data(sp, c);
         net.path(&p, &v, pal.weak);
@@ -1537,7 +1715,6 @@ impl App {
 
     fn zijd_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, zoomable: bool) {
         let pal = self.pal();
-        self.frame_rect(ui, rect);
         let (_, v, s) = self.demag_data(sp, c);
         let m = sp.header.orient.matrix(c).unwrap_or(I3);
         let line = self.pca_result().map(|f| {
@@ -1599,9 +1776,8 @@ impl App {
         }
     }
 
-    fn module_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show: [bool; 5], title: bool) -> Option<plots::Map> {
+    fn module_plot(&self, ui: &Ui, rect: Rect, sp: &Specimen, c: Coord, show: [bool; 5], title: bool, log: [bool; 2]) -> Option<plots::Map> {
         let pal = self.pal();
-        self.frame_rect(ui, rect);
         let (d, v, s) = self.demag_data(sp, c);
         if d.is_empty() {
             return None;
@@ -1640,6 +1816,8 @@ impl App {
             x_range: None,
             x_names: names.as_deref(),
             dashed_grid: !any_comp,
+            x_log: log[0],
+            y_log: log[1],
         };
         let p = ui.painter_at(rect);
         Some(plots::xy_plot(&p, rect, &pal, &conf, &series))
@@ -1647,7 +1825,6 @@ impl App {
 
     fn susc_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord) {
         let pal = self.pal();
-        self.frame_rect(ui, rect);
         let resp = ui.interact(rect, ui.scope_id().with("susc"), Sense::click());
         if self.show_table {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
@@ -1683,7 +1860,7 @@ impl App {
                 let kmax = pts.iter().map(|q| q.1).fold(f64::NEG_INFINITY, f64::max);
                 let sel: Vec<bool> = d.iter().filter(|&&i| sp.records[i].k.is_some()).map(|&i| self.sel.get(i).copied().unwrap_or(false)).collect();
                 let lab = format!("k [{}]", sp.k_unit);
-                let conf = plots::XyConf { x_label: sp.step_unit.trim(), y_label: &lab, title: "", y_range: Some((0.0, kmax * 1.05)), x_range: None, x_names: names.as_deref(), dashed_grid: false };
+                let conf = plots::XyConf { x_label: sp.step_unit.trim(), y_label: &lab, title: "", y_range: Some((0.0, kmax * 1.05)), x_range: None, x_names: names.as_deref(), dashed_grid: false, x_log: false, y_log: false };
                 plots::xy_plot(&p, rect, &pal, &conf, &[plots::Series { pts: &pts, color: pal.data, line: pal.weak, marker: Marker::Circle, filled: true, selected: Some(&sel) }]);
             }
         }
@@ -1702,19 +1879,24 @@ impl App {
         let r01 = Rect::from_min_size(rect.min + Vec2::new(w + g, 0.0), Vec2::new(w, h));
         let r10 = Rect::from_min_size(rect.min + Vec2::new(0.0, h + g), Vec2::new(w, h));
         let r11 = Rect::from_min_size(rect.min + Vec2::new(w + g, h + g), Vec2::new(w, h));
-        self.net_plot(ui, r00, &sp, c, true, false);
-        self.zijd_plot(ui, r01, &sp, c, false);
-        let show = if preview && self.preview_mxyz { [true, true, true, true, false] } else { [true, false, false, false, false] };
-        self.module_plot(ui, r10, &sp, c, show, true);
+        let i00 = self.card(ui, PlotTag::Stereo, r00);
+        let i01 = self.card(ui, PlotTag::Zijd, r01);
+        let i10 = self.card(ui, PlotTag::Decay, r10);
+        let i11 = self.card(ui, PlotTag::Susc, r11);
+        self.net_plot(ui, i00, &sp, c, true, false);
+        self.zijd_plot(ui, i01, &sp, c, false);
+        let show = self.preview_module_show(preview);
+        self.module_plot(ui, i10, &sp, c, show, true, [false, self.decay_log_y]);
         if preview {
-            // the M / MXYZ switch of the Preview window
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(r10.right() - 120.0, r10.top() + 4.0), Vec2::new(116.0, 22.0))));
+            // the M / MXYZ switch and the log axis of the Preview window sit in the header of the decay card
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(i10.right() - 186.0, i10.top() - 23.0), Vec2::new(150.0, 22.0))));
             child.horizontal(|ui| {
+                ui.checkbox(&mut self.decay_log_y, "log y").on_hover_text("Show the M/Mmax axis in decades; values of 0 and less are not drawn");
                 ui.radio_value(&mut self.preview_mxyz, false, "M");
                 ui.radio_value(&mut self.preview_mxyz, true, "MXYZ");
             });
         }
-        self.susc_plot(ui, r11, &sp, c);
+        self.susc_plot(ui, i11, &sp, c);
     }
 
     fn module_tab(&mut self, ui: &mut Ui, rect: Rect) {
@@ -1723,11 +1905,16 @@ impl App {
         let params_h = 136.0;
         let bar_h = 24.0;
         let plot = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - params_h - bar_h - 8.0));
-        let map = self.module_plot(ui, plot, &sp, c, self.module_show, false);
+        let outer = plot;
+        let inner = self.card(ui, PlotTag::ModuleTab, outer);
+        let map = self.module_plot(ui, inner, &sp, c, self.module_show, false, [self.module_log_x, self.module_log_y]);
         let pal = self.pal();
-        // check boxes in the upper right corner
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(plot.right() - 260.0, plot.top() + 4.0), Vec2::new(256.0, 22.0))));
-        child.horizontal(|ui| {
+        // the series and axis choices sit in the header of the card, above what they change
+        let head = Rect::from_min_max(outer.min, Pos2::new(outer.right(), outer.min.y + 24.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(Vec2::new(34.0, 3.0))).scope_id(ui.scope_id().with("module_tab_head")));
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.checkbox(&mut self.module_log_y, "log y").on_hover_text("Show the M axis in decades; values of 0 and less are not drawn");
+            ui.checkbox(&mut self.module_log_x, "log x").on_hover_text("Show the step axis in decades when the steps have numbers");
             for (k, (l, col)) in [("M", pal.data), ("Mx", pal.mx), ("My", pal.my), ("Mz", pal.mz), ("K", pal.weak)].iter().enumerate() {
                 ui.checkbox(&mut self.module_show[k], RichText::new(*l).color(*col));
             }
@@ -1831,7 +2018,7 @@ impl App {
             ),
         ];
         for (r, title, pts, labels, col) in views.iter() {
-            self.frame_rect(ui, *r);
+            plots::card_painter(ui.painter(), *r, &pal);
             let p = ui.painter_at(*r);
             proj_plot(&p, *r, &pal, pts, &s, labels, *col, &unit);
             if !title.is_empty() {
@@ -2030,7 +2217,7 @@ impl App {
         for f in files {
             match std::fs::read(&f).map(|b| arm_core::rs3::decode_text(&b)).map_err(|e| e.to_string()).and_then(|t| arm_core::ged::GedFile::parse(&t)) {
                 Ok(g) => out.push(g),
-                Err(e) => self.info = Some(format!("{}: {e}", f.display())),
+                Err(e) => self.err(format!("{}: {e}", f.display())),
             }
         }
         out
@@ -2048,7 +2235,7 @@ impl App {
                 n += 1;
             }
         }
-        self.info = Some(format!("Geological data imported for {n} of {} specimens (n={n}).", self.pv_specs.len()));
+        self.note(format!("Geological data imported for {n} of {} specimens (n={n}).", self.pv_specs.len()));
     }
 
     pub fn import_ged_current(&mut self) {
@@ -2283,13 +2470,11 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.ui_root(ui)));
-        if r.is_err() {
-            let msg = crate::crash::take_last().unwrap_or_else(|| "unknown error".into());
-            self.info = Some(format!("Something went wrong and the step was stopped; the program is still running and no file was changed.\n\n{msg}"));
-            self.tools = Default::default();
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if self.wgpu_rs.is_none() {
+            self.wgpu_rs = frame.wgpu_render_state().cloned();
         }
+        self.frame_guarded(ui);
     }
 }
 

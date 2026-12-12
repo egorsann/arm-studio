@@ -18,6 +18,7 @@ crates/arm-core/      no GUI, tested (`cargo test -p arm-core`)
   src/model.rs        Specimen / Record (NRM, steps, components, great circles)
   src/rs3.rs          .rs3 read / write (byte-identical round trip on AGICO's examples)
   src/jr6.rs          .jr6 / .jra rows, step names, virtual specimens
+  src/demo.rs         the made-up demo files (make_demo example and the self-test)
   src/fit.rs          PCA line (free / origin / anchored) and plane fits
   src/stats.rs        Fisher, orientation matrix, GC intersection, VGP, ASD, demagnetization parameters
   src/vbfmt.rs        VB6 Single printing (Remasoft's number text)
@@ -33,10 +34,14 @@ crates/arm-studio/    egui 0.37 app
   src/plots.rs        stereonet, Zijderveld, x-y plots, palette
   src/prefs.rs        settings file
   src/script.rs       ARM_STUDIO_SCRIPT test driver (off-screen runs, screenshots)
+  src/selftest.rs     --selftest: headless walk of every page plus a monkey, behind the panic guard
+  src/shot.rs         Graphics > Save graphics to file: panes re-drawn at 72-2400 dpi (pHYs in the PNG)
+  src/util.rs         clamp_safe and friends: bounds that survive NaN and reversed ranges
   src/crash.rs        panic hook: crash.log, message instead of a closed window
   src/icon.rs         application icon (`arm-studio --write-icons assets`)
   src/update.rs       update checker + self-updater (GitHub releases, SHA-256 checked, tested)
 examples/             made-up demo data
+checks                --selftest walks every page off-screen; cargo test covers arm-core and the helpers
 reference/            (git-ignored) original program, manuals, decompilation, calibration scripts
 ```
 

@@ -3,6 +3,7 @@
 //! susceptibility plots, the XYZ projections. Immediate mode with the egui painter.
 
 use arm_core::dir::*;
+use crate::util::SafeClamp;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -437,8 +438,8 @@ pub fn zijderveld(p: &Painter, rect: Rect, pal: &Pal, conf: ZijdConf, d: &ZijdDa
     let m = Map { x0: cx - hw, x1: cx + hw, y0: cy - hh, y1: cy + hh, rect: inner };
     let clip = p.with_clip_rect(rect);
     // axes through the origin
-    let ox = m.px(0.0).clamp(inner.left(), inner.right());
-    let oy = m.py(0.0).clamp(inner.top(), inner.bottom());
+    let ox = m.px(0.0).clamp_safe(inner.left(), inner.right());
+    let oy = m.py(0.0).clamp_safe(inner.top(), inner.bottom());
     let axis = Stroke::new(1.0, pal.weak);
     clip.line_segment([Pos2::new(inner.left(), oy), Pos2::new(inner.right(), oy)], axis);
     clip.line_segment([Pos2::new(ox, inner.top()), Pos2::new(ox, inner.bottom())], axis);
@@ -512,6 +513,41 @@ pub fn zijderveld(p: &Painter, rect: Rect, pal: &Pal, conf: ZijdConf, d: &ZijdDa
 
 // ------------------------------------------------------------------ x-y plots (module, susceptibility)
 
+/// Tick label of a power-of-ten tick on a logarithmic axis.
+pub fn fmt_pow(t: f64) -> String {
+    let t = t.round();
+    if (-6.0..=6.0).contains(&t) {
+        format!("{}", 10f64.powf(t))
+    } else {
+        format!("1e{}", t as i64)
+    }
+}
+
+/// The decade range of a set of positive values: (floor log10 min, ceil log10 max), never narrower than one decade.
+pub fn log_decades(vals: &[f64]) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &v in vals {
+        if v.is_finite() && v > 0.0 {
+            lo = lo.min(v.log10().floor());
+            hi = hi.max(v.log10().ceil());
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return (-3.0, 1.0);
+    }
+    if hi - lo < 1.0 {
+        let c = (lo + hi) / 2.0;
+        return (c - 1.0, c + 1.0);
+    }
+    (lo, hi)
+}
+
+/// The rounded card frame of a plot pane, the look of the AMS Studio panes: fill plus a soft stroke.
+pub fn card_painter(p: &Painter, rect: Rect, pal: &Pal) {
+    p.rect(rect, 6.0, pal.bg, Stroke::new(1.0, pal.grid), egui::StrokeKind::Inside);
+}
+
 pub struct Series<'a> {
     pub pts: &'a [(f64, f64)],
     pub color: Color32,
@@ -530,11 +566,17 @@ pub struct XyConf<'a> {
     /// Text for x positions when the steps have no numbers (index -> label).
     pub x_names: Option<&'a [String]>,
     pub dashed_grid: bool,
+    /// logarithmic axes (decades): values of 0 and less are not drawn on that axis
+    pub x_log: bool,
+    pub y_log: bool,
 }
 
 pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Series]) -> Map {
     p.rect_filled(rect, 0.0, pal.bg);
     let inner = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top() + 26.0), Pos2::new(rect.right() - 30.0, rect.bottom() - 30.0));
+    let x_log = conf.x_log && conf.x_names.is_none();
+    let y_log = conf.y_log;
+    let tf = |v: f64, log: bool| if log { if v > 0.0 { v.log10() } else { f64::NAN } } else { v };
     let mut xs: Vec<f64> = vec![];
     let mut ys: Vec<f64> = vec![];
     for s in series {
@@ -545,42 +587,62 @@ pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Seri
             }
         }
     }
-    let (mut x0, mut x1) = conf.x_range.unwrap_or_else(|| {
-        let a = xs.iter().cloned().fold(f64::INFINITY, f64::min);
-        let b = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        (a.min(0.0), b)
-    });
+    let (mut x0, mut x1) = if x_log {
+        let v: Vec<f64> = xs.iter().filter_map(|&x| { let t = tf(x, true); if t.is_nan() { None } else { Some(t) } }).collect();
+        log_decades(&v)
+    } else {
+        conf.x_range.unwrap_or_else(|| {
+            let a = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+            let b = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            (a.min(0.0), b)
+        })
+    };
     if !(x1 > x0) {
         x0 = x0.min(0.0);
         x1 = x0 + 1.0;
     }
-    let xstep = nice_step(x1 - x0, 7);
-    x1 = (x1 / xstep).ceil() * xstep + if conf.x_names.is_some() { 0.0 } else { xstep };
-    x0 = (x0 / xstep).floor() * xstep;
-    let (y0, y1) = conf.y_range.unwrap_or_else(|| {
-        let b = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let a = ys.iter().cloned().fold(f64::INFINITY, f64::min);
-        if b.is_finite() {
-            (a.min(0.0), if b > a.min(0.0) { b } else { a.min(0.0) + 1.0 })
-        } else {
-            (0.0, 1.0)
-        }
-    });
+    let (y0, y1) = if y_log {
+        let v: Vec<f64> = ys.iter().filter_map(|&y| { let t = tf(y, true); if t.is_nan() { None } else { Some(t) } }).collect();
+        log_decades(&v)
+    } else {
+        conf.y_range.unwrap_or_else(|| {
+            let b = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let a = ys.iter().cloned().fold(f64::INFINITY, f64::min);
+            if b.is_finite() {
+                (a.min(0.0), if b > a.min(0.0) { b } else { a.min(0.0) + 1.0 })
+            } else {
+                (0.0, 1.0)
+            }
+        })
+    };
     let m = Map { x0, x1, y0, y1, rect: inner };
     p.rect_stroke(inner, 0.0, Stroke::new(1.0, pal.grid), egui::StrokeKind::Middle);
-    let ystep = nice_step(y1 - y0, 10);
-    let mut t = (y0 / ystep).ceil() * ystep;
-    while t <= y1 + ystep * 1e-6 {
-        let y = m.py(t);
-        if conf.dashed_grid && t > y0 + 1e-12 && t < y1 - 1e-12 {
-            dashed(p, &[Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(0.8, pal.grid));
+    // ticks: one per decade on a logarithmic axis, "nice" steps on a linear one
+    if y_log {
+        let mut t = y0.ceil();
+        while t <= y1 + 1e-9 {
+            let y = m.py(t);
+            if conf.dashed_grid && t > y0 + 1e-9 && t < y1 - 1e-9 {
+                dashed(p, &[Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(0.8, pal.grid));
+            }
+            text(p, Pos2::new(inner.left() - 4.0, y), egui::Align2::RIGHT_CENTER, fmt_pow(t), 11.0, pal.weak);
+            t += 1.0;
         }
-        text(p, Pos2::new(inner.left() - 4.0, y), egui::Align2::RIGHT_CENTER, fmt_tick(t, ystep), 11.0, pal.weak);
-        t += ystep;
-    }
-    if y0 < 0.0 && y1 > 0.0 {
-        let y = m.py(0.0);
-        p.line_segment([Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(1.0, pal.weak));
+    } else {
+        let ystep = nice_step(y1 - y0, 10);
+        let mut t = (y0 / ystep).ceil() * ystep;
+        while t <= y1 + ystep * 1e-6 {
+            let y = m.py(t);
+            if conf.dashed_grid && t > y0 + 1e-12 && t < y1 - 1e-12 {
+                dashed(p, &[Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(0.8, pal.grid));
+            }
+            text(p, Pos2::new(inner.left() - 4.0, y), egui::Align2::RIGHT_CENTER, fmt_tick(t, ystep), 11.0, pal.weak);
+            t += ystep;
+        }
+        if y0 < 0.0 && y1 > 0.0 {
+            let y = m.py(0.0);
+            p.line_segment([Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)], Stroke::new(1.0, pal.weak));
+        }
     }
     match conf.x_names {
         Some(names) => {
@@ -591,8 +653,18 @@ pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Seri
                 }
             }
         }
+        None if x_log => {
+            let mut t = x0.ceil();
+            while t <= x1 + 1e-9 {
+                let x = m.px(t);
+                p.line_segment([Pos2::new(x, inner.bottom()), Pos2::new(x, inner.bottom() + 3.0)], Stroke::new(1.0, pal.weak));
+                text(p, Pos2::new(x, inner.bottom() + 4.0), egui::Align2::CENTER_TOP, fmt_pow(t), 10.5, pal.weak);
+                t += 1.0;
+            }
+        }
         None => {
-            let mut t = x0;
+            let xstep = nice_step(x1 - x0, 7);
+            let mut t = (x0 / xstep).ceil() * xstep;
             while t <= x1 + xstep * 1e-6 {
                 text(p, Pos2::new(m.px(t), inner.bottom() + 4.0), egui::Align2::CENTER_TOP, fmt_tick(t, xstep), 11.0, pal.weak);
                 t += xstep;
@@ -606,7 +678,8 @@ pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Seri
     }
     let clip = p.with_clip_rect(inner.expand(8.0));
     for s in series {
-        let pts: Vec<Pos2> = s.pts.iter().filter(|(x, y)| x.is_finite() && y.is_finite()).map(|&(x, y)| m.p(x, y)).collect();
+        // on a logarithmic axis the points of 0 and less are not drawn; the line joins what is left
+        let pts: Vec<Pos2> = s.pts.iter().filter(|(x, y)| x.is_finite() && y.is_finite() && (!x_log || *x > 0.0) && (!y_log || *y > 0.0)).map(|&(x, y)| m.p(tf(x, x_log), tf(y, y_log))).collect();
         clip.add(Shape::line(pts.clone(), Stroke::new(1.0, s.line)));
         for (i, q) in pts.iter().enumerate() {
             let sel = s.selected.and_then(|v| v.get(i).copied()).unwrap_or(false);

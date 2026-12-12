@@ -10,7 +10,10 @@ mod icon;
 mod plots;
 mod prefs;
 mod script;
+mod selftest;
+mod shot;
 mod tools;
+mod util;
 mod update;
 
 fn main() -> eframe::Result {
@@ -22,6 +25,25 @@ fn main() -> eframe::Result {
         image::save_buffer(dir.join("icon.png"), &icon::rgba(256), 256, 256, image::ColorType::Rgba8).expect("png");
         std::fs::write(dir.join("icon.ico"), icon::ico_bytes(&[256, 64, 48, 32, 16])).expect("ico");
         return Ok(());
+    }
+    // `--selftest <report file>`: walks through every page and window without opening one (see selftest.rs); runs on
+    // a thread with the 1 MB stack of a Windows main thread, so a stack overflow shows up on every system.
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if let Some(i) = a.iter().position(|x| x == "--selftest") {
+            let out = std::path::PathBuf::from(a.get(i + 1).cloned().unwrap_or_else(|| "arm-studio-selftest.txt".into()));
+            let stack: usize = std::env::var("ARM_STUDIO_SELFTEST_STACK").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 20);
+            let o2 = out.clone();
+            let fails = std::thread::Builder::new().stack_size(stack).spawn(move || selftest::run(&o2)).ok().and_then(|h| h.join().ok());
+            match fails {
+                Some(0) => std::process::exit(0),
+                Some(_) => std::process::exit(1),
+                None => {
+                    let _ = std::fs::write(&out, "the self-test itself stopped on an error (see crash.log)\n");
+                    std::process::exit(2);
+                }
+            }
+        }
     }
     let open: Vec<std::path::PathBuf> = std::env::args().skip(1).map(std::path::PathBuf::from).filter(|p| p.exists()).collect();
     let size = prefs::Prefs::load().win.unwrap_or([1320.0, 860.0]);
