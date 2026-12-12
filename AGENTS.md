@@ -32,7 +32,7 @@ crates/arm-studio/    egui 0.37 app
   src/aniso_ui.rs     Anisotropy page
   src/tools.rs        Settings, Tools windows, GED editor, Edit data tab
   src/plots.rs        stereonet, Zijderveld, x-y plots, palette
-  src/prefs.rs        settings file
+  src/prefs.rs        settings file; also the last opened file (`file=`) and page (`page=mode:tab:coord`), restored in App::create, rewritten every frame from `update`
   src/script.rs       ARM_STUDIO_SCRIPT test driver (off-screen runs, screenshots)
   src/selftest.rs     --selftest: headless walk of every page plus a monkey, behind the panic guard
   src/shot.rs         Graphics > Save graphics to file: panes re-drawn at 72-2400 dpi (pHYs in the PNG); and `--stereo-png`, one headless stereonet for other programs (`arm_source` picks a sibling run holding the cube)

@@ -24,6 +24,10 @@ pub struct Prefs {
     pub tree2_w: f32,
     pub tree2_open: bool,
     pub win: Option<[f32; 2]>,
+    /// the specimen file that was open when the program last closed (restored with its folder)
+    pub file: Option<PathBuf>,
+    /// the page the program was showing when it last closed, as `mode:tab:coord` tokens
+    pub page: Option<String>,
     /// fat red outline around the Out-of-phase AMS button while the out-of-phase AMS is shown
     pub oop_highlight: bool,
     pub update_check: bool,
@@ -48,6 +52,8 @@ impl Default for Prefs {
             tree2_w: 200.0,
             tree2_open: true,
             win: None,
+            file: None,
+            page: None,
             oop_highlight: true,
             update_check: true,
         }
@@ -115,6 +121,8 @@ impl Prefs {
                 "browser_w" => p.browser_w = f().unwrap_or(230.0) as f32,
                 "tree2_w" => p.tree2_w = f().unwrap_or(200.0) as f32,
                 "tree2_open" => p.tree2_open = b(),
+                "file" => p.file = pb(),
+                "page" => p.page = if v.trim().is_empty() { None } else { Some(v.trim().to_string()) },
                 "win" => {
                     let n: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                     if n.len() == 2 && n[0] > 300.0 && n[1] > 200.0 {
@@ -141,6 +149,12 @@ impl Prefs {
         t += &format!("browser_open={}\nbrowser_w={}\ntree2_w={}\ntree2_open={}\noop_highlight={}\nupdate_check={}\n", b(self.browser_open), self.browser_w, self.tree2_w, b(self.tree2_open), b(self.oop_highlight), b(self.update_check));
         if let Some(w) = self.win {
             t += &format!("win={} {}\n", w[0], w[1]);
+        }
+        if let Some(f) = &self.file {
+            t += &format!("file={}\n", f.display());
+        }
+        if let Some(pg) = &self.page {
+            t += &format!("page={pg}\n");
         }
         let _ = std::fs::create_dir_all(config_dir());
         let _ = std::fs::write(path(), t);

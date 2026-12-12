@@ -61,8 +61,31 @@ impl Harness {
         }
         let prefs = Prefs { browser_dir: Some(dir.clone()), ..Default::default() };
         let mut app = App::create(prefs);
+        let demo_dir = dir.clone();
         app.set_browser_dir(dir);
         let mut h = Harness { ctx, app, t: 0.0, report: String::new(), fails: 0, steps: 0, panics: vec![], seen: 0, queue: VecDeque::new(), seed: 20261212 };
+        // ---- the last session comes back: folder, opened file and the page it was left on
+        {
+            let mut cands: Vec<std::path::PathBuf> = std::fs::read_dir(&demo_dir)
+                .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+                .unwrap_or_else(|_| Vec::new())
+                .into_iter()
+                .filter(|p| matches!(p.extension().and_then(|x| x.to_str()), Some("jr6") | Some("rs3")))
+                .collect();
+            cands.sort();
+            match cands.first().cloned() {
+                Some(file) => {
+                    let prefs2 = Prefs { browser_dir: Some(demo_dir), file: Some(file.clone()), page: Some("preview:pca:tilt".into()), ..Default::default() };
+                    h.step("the last session comes back (file and page)", move |_| {
+                        let app2 = App::create(prefs2);
+                        let back = app2.br_cur.and_then(|i| app2.br_files.get(i).cloned());
+                        assert_eq!(back.as_ref(), Some(&file), "the file of the last session did not come back");
+                        assert!(app2.mode == Mode::Preview && app2.tab == Tab::Pca && app2.coord == arm_core::orient::Coord::Tilt, "the page did not come back: {:?} {:?} {:?}", app2.mode, app2.tab, app2.coord);
+                    });
+                }
+                None => h.step("the last session comes back (file and page)", |_| panic!("no jr6/rs3 in the demo folder")),
+            }
+        }
         h.walk();
         h
     }

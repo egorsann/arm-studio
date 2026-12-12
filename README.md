@@ -38,6 +38,9 @@
   the menu bar (*Specimen plots*, *Set plots*, *Group statistics*, *Anisotropy*). The records table is a window of its own
   under **Tools > Specimen records table** (`win:records` in `ARM_STUDIO_SCRIPT`). Tree widths and the collapsed state are
   remembered in the preferences; Group statistics can restrict itself to the tree selection (*Selection only*).
+* **It remembers your session**: every preference, the folder you browsed, **the specimen file that was open** and the
+  page, tab and coordinate frame you left it on all come back at the next start (a `file=` line and a
+  `page=mode:tab:coord` line in `settings.txt`; a command-line argument still wins over both).
 
 ## Run it
 

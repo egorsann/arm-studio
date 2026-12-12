@@ -28,6 +28,77 @@ pub enum Mode {
     Aniso,
 }
 
+/// The tokens of the `page=` line of settings.txt: mode:tab:coord, so the page of the last session comes back.
+pub fn mode_token(m: Mode) -> &'static str {
+    match m {
+        Mode::Preview => "preview",
+        Mode::Browser => "browser",
+        Mode::Group => "group",
+        Mode::Aniso => "aniso",
+    }
+}
+
+pub fn mode_from_token(s: &str) -> Option<Mode> {
+    match s {
+        "preview" => Some(Mode::Preview),
+        "browser" => Some(Mode::Browser),
+        "group" => Some(Mode::Group),
+        "aniso" => Some(Mode::Aniso),
+        _ => None,
+    }
+}
+
+pub fn tab_token(t: Tab) -> &'static str {
+    match t {
+        Tab::Overview => "overview",
+        Tab::Module => "module",
+        Tab::Xyz => "xyz",
+        Tab::Pca => "pca",
+        Tab::Great => "great",
+        Tab::Edit => "edit",
+    }
+}
+
+pub fn tab_from_token(s: &str) -> Option<Tab> {
+    match s {
+        "overview" => Some(Tab::Overview),
+        "module" => Some(Tab::Module),
+        "xyz" => Some(Tab::Xyz),
+        "pca" => Some(Tab::Pca),
+        "great" => Some(Tab::Great),
+        "edit" => Some(Tab::Edit),
+        _ => None,
+    }
+}
+
+pub fn coord_token(c: Coord) -> &'static str {
+    match c {
+        Coord::Spec => "spec",
+        Coord::Geo => "geo",
+        Coord::Tilt => "tilt",
+        Coord::Full => "full",
+    }
+}
+
+pub fn coord_from_token(s: &str) -> Option<Coord> {
+    match s {
+        "spec" => Some(Coord::Spec),
+        "geo" => Some(Coord::Geo),
+        "tilt" => Some(Coord::Tilt),
+        "full" => Some(Coord::Full),
+        _ => None,
+    }
+}
+
+/// The three tokens of a `page=` line; all three have to parse or the line is ignored.
+pub fn page_parse(s: &str) -> Option<(Mode, Tab, Coord)> {
+    let mut it = s.split(':');
+    let m = mode_from_token(it.next()?)?;
+    let t = tab_from_token(it.next()?)?;
+    let c = coord_from_token(it.next()?)?;
+    (it.next().is_none()).then_some((m, t, c))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Overview,
@@ -403,6 +474,19 @@ impl App {
                 app.set_browser_dir(d);
             }
         }
+        // the file of the last session, then the page it was showing (both only when they still exist / still parse)
+        if let Some(f) = app.prefs.file.clone() {
+            if f.is_file() {
+                if let Some(i) = app.br_files.iter().position(|p| *p == f) {
+                    app.select_file(i);
+                }
+            }
+        }
+        if let Some((m, t, c)) = app.prefs.page.as_deref().and_then(page_parse) {
+            app.mode = m;
+            app.tab = t;
+            app.coord = c;
+        }
         app
     }
 
@@ -685,6 +769,8 @@ impl App {
     pub fn select_file(&mut self, i: usize) {
         let Some(p) = self.br_files.get(i).cloned() else { return };
         self.br_cur = Some(i);
+        // the last session's file is remembered here; the frame-end block in `update` writes it to settings.txt
+        self.prefs.file = Some(p.clone());
         let parsed: Result<Vec<Specimen>, String> = if is_rs3(&p) {
             arm_core::rs3::read_file(&p).map(|s| vec![s]).map_err(|e| e.to_string())
         } else {
@@ -1427,7 +1513,11 @@ impl App {
         self.update_window(&ctx);
         self.handle_shot(&ctx);
         crate::script::step(self, &ctx);
-        // remember settings and window size
+        // remember settings, the open file and the window size
+        let pg = format!("{}:{}:{}", mode_token(self.mode), tab_token(self.tab), coord_token(self.coord));
+        if self.prefs.page.as_deref() != Some(pg.as_str()) {
+            self.prefs.page = Some(pg);
+        }
         let size = ctx.content_rect().size();
         let sz = [size.x.round(), size.y.round()];
         if self.last_size != Some(sz) {
