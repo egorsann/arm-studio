@@ -8,6 +8,7 @@
 //! pixels / dpi inches.
 
 use crate::app::{App, PlotTag};
+use std::path::Path;
 use eframe::{egui_wgpu, wgpu};
 use egui::{Color32, Pos2, Rect, RichText, Vec2};
 use std::sync::{Arc, OnceLock};
@@ -219,6 +220,84 @@ fn save_graphics(app: &mut App) {
 }
 
 /// One pane drawn again at `dpi`; returns width, height and RGBA pixels.
+/// A wgpu `RenderState` built without a window: the dpi export normally takes it from the native frame, and the
+/// headless CLI (`--stereo-png`) has to make its own.
+pub fn headless_render_state() -> Result<eframe::egui_wgpu::RenderState, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::all(),
+        flags: Default::default(),
+        backend_options: Default::default(),
+        memory_budget_thresholds: Default::default(),
+        display: None,
+    });
+    let adapter = match block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        Ok(a) => a,
+        Err(e) => return Err(format!("no GPU adapter on this computer: {e:?}")),
+    };
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("GPU device request failed: {e:?}"))?;
+    let available = block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let renderer = eframe::egui::epaint::mutex::RwLock::new(egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        egui_wgpu::RendererOptions { dithering: false, ..Default::default() },
+    ));
+    Ok(eframe::egui_wgpu::RenderState {
+        adapter,
+        available_adapters: available,
+        instance,
+        device,
+        queue,
+        target_format: wgpu::TextureFormat::Rgba8Unorm,
+        renderer: std::sync::Arc::new(renderer),
+    })
+}
+
+/// Park the thread until the future asks to be woken again (no executor dependency).
+pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    use std::task::{Context, Poll};
+    // a noop waker plus a short sleep: good enough for the one-off adapter/device requests here
+    let mut fut = Box::pin(f);
+    loop {
+        // poll with a waker that ignores wake-ups; Pending just sleeps a little
+        let noop_waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(noop_waker);
+        match std::future::Future::poll(fut.as_mut(), &mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    }
+}
+
+/// `arm-studio --stereo-png OUT.png FILE [CUBE] [--coord LABEL]`: one headless render of the stereonet pane of a
+/// specimen, for other programs to import (the AMS Studio pop-out toggle). Returns the written path's bytes size.
+pub fn render_stereo_png(out: &Path, file: &Path, cube: Option<&str>, coord: Option<arm_core::orient::Coord>) -> Result<(), String> {
+    let parent = file.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let mut app = App::create(crate::prefs::Prefs::default());
+    app.set_browser_dir(parent.clone());
+    let idx = app
+        .br_files
+        .iter()
+        .position(|p| p == file)
+        .ok_or_else(|| format!("{} is not in the folder listing", file.display()))?;
+    app.select_file(idx);
+    if let Some(c) = cube {
+        if let Some(k) = app.pv_specs.iter().position(|sp| sp.header.name == c) {
+            app.pv_cur = k;
+        } else {
+            return Err(format!("{} has no specimen named {c}", file.display()));
+        }
+    }
+    if let Some(c) = coord {
+        app.coord = c;
+        app.zoom = None;
+    }
+    app.wgpu_rs = Some(headless_render_state()?);
+    let (w, h, rgba) = render(&mut app, PlotTag::Stereo, Vec2::new(1100.0, 830.0), 96.0)?;
+    let bytes = png_bytes(w, h, &rgba, 96.0)?;
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(())
+}
+
 pub fn render(app: &mut App, tag: PlotTag, size: Vec2, dpi: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let rs = app.wgpu_rs.clone().ok_or("this computer draws without wgpu, so the dpi cannot be raised")?;
     let scale = dpi / REF_DPI;

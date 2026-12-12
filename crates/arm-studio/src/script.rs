@@ -96,6 +96,11 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         }
         "ams" => app.aniso.load_ams(arg.into()),
         "all" => app.aniso.all = !app.aniso.all,
+        // select every record of the open cube, so shots show the selected-marker highlight
+        "selall" => {
+            let n = app.cur_spec().map(|sp| sp.records.len()).unwrap_or(0);
+            app.sel = vec![true; n];
+        },
         "geo" => app.aniso.geo = !app.aniso.geo,
         "phase" => app.aniso.out_phase = !app.aniso.out_phase,
         "win" => match arg {
