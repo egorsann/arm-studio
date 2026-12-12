@@ -39,6 +39,10 @@ pub struct Group {
     /// selection over `items`
     pub sel: Vec<bool>,
     pub sel_anchor: Option<usize>,
+    /// restrict the statistics to the cubes selected in the sub-specimen tree
+    pub sel_only: bool,
+    /// names of those cubes, refreshed by the app each frame
+    pub sel_names: Vec<String>,
     pub show: Show,
     pub transposed: bool,
     pub name_mean: (String, String),
@@ -162,7 +166,14 @@ impl Group {
     pub fn results(&self, prefs: &Prefs) -> Results {
         let c = self.coord().index();
         let on: Vec<&str> = self.states.iter().filter(|s| s.1).map(|s| s.0.as_str()).collect();
-        let shown: Vec<usize> = (0..self.items.len()).filter(|&i| !self.disregarded[i] && on.contains(&self.items[i].state.as_str()) && self.items[i].dirs[c].is_some()).collect();
+        let shown: Vec<usize> = (0..self.items.len())
+            .filter(|&i| {
+                !self.disregarded[i]
+                    && on.contains(&self.items[i].state.as_str())
+                    && self.items[i].dirs[c].is_some()
+                    && (!self.sel_only || self.sel_names.iter().any(|n| n == &self.items[i].specimen))
+            })
+            .collect();
         let raw: Vec<V3> = shown.iter().map(|&i| self.items[i].dirs[c].unwrap()).collect();
         let lines: Vec<V3> = shown.iter().zip(&raw).filter(|(i, _)| !self.items[**i].gc).map(|(_, d)| *d).collect();
         let om = stats::orientation_matrix(&if lines.is_empty() { raw.clone() } else { lines.clone() });
@@ -339,6 +350,8 @@ pub fn page(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
             return;
         }
         ui.label(RichText::new(format!("{} files (n={})", g.files.len(), g.items.len())).small().weak());
+        ui.checkbox(&mut g.sel_only, RichText::new(format!("Selection only (n={})", g.sel_names.len())))
+            .on_hover_text("Use only the cubes selected in the sub-specimen tree (ctrl-click there to add or remove one)");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for s in g.states.iter_mut() {
                 ui.checkbox(&mut s.1, RichText::new(&s.0).monospace());

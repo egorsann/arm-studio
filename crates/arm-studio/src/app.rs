@@ -1375,6 +1375,7 @@ impl App {
             Mode::Browser => self.browser_page(ui),
             Mode::Group => {
                 let pal = self.pal();
+                self.group.sel_names = self.selected_cube_names();
                 let r = crate::group::page(&mut self.group, ui, &mut self.prefs, &pal);
                 self.shot_rect = r;
             }

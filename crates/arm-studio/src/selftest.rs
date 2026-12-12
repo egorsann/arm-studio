@@ -224,6 +224,64 @@ impl Harness {
             app.tools.settings = Some(app.prefs.clone());
             app.tools.ged = None;
         });
+        self.step("the paired trees list the folder and the cubes of a file", |app| {
+            let idx = app
+                .br_files
+                .iter()
+                .position(|p| p.file_name().map(|n| n == "demo_TH.jr6").unwrap_or(false))
+                .unwrap_or(0);
+            app.select_file(idx);
+            let rows = app.cube_rows();
+            assert_eq!(rows.len(), 4, "the demo TH file has four cubes");
+        });
+        self.step("ctrl-click selects cubes and the group page can use only them", |app| {
+            let dir = app.prefs.browser_dir.clone().unwrap_or_default();
+            app.group.load(vec![dir.join("demo_AF.jr6")]);
+            for st in app.group.states.iter_mut() {
+                st.1 = true;
+            }
+            let rows = app.cube_rows();
+            assert_eq!(rows.len(), 4, "the tree lists the cubes of the open file");
+            app.toggle_cube(rows[0]);
+            app.toggle_cube(*rows.get(1).unwrap_or(&rows[0]));
+            assert_eq!(app.sel_cubes.len(), 2, "two cubes selected");
+            app.group.sel_only = true;
+            app.mode = Mode::Group;
+        });
+        self.step("the selection restricts the group statistics", |app| {
+            // the group pools specimen files (.rs3), so select the cube of the pooled file itself
+            let dir = app.prefs.browser_dir.clone().unwrap_or_default();
+            let rs3 = dir.join("demo_specimen.rs3");
+            let idx = app.br_files.iter().position(|p| p == &rs3).unwrap_or(0);
+            app.select_file(idx);
+            app.sel_cubes.clear();
+            let rows = app.cube_rows();
+            assert!(!rows.is_empty(), "the pooled file has a cube");
+            app.toggle_cube(rows[0]);
+            app.group.load(vec![rs3]);
+            for st in app.group.states.iter_mut() {
+                st.1 = true;
+            }
+            let names = app.selected_cube_names();
+            assert_eq!(names.len(), 1, "the selected cube is named");
+            // the app refreshes this each frame on the group page; do it here too so the call below sees it
+            app.group.sel_names = names.clone();
+            let res = app.group.results(&app.prefs);
+            assert!(!res.shown.is_empty(), "the selection matched the pooled specimens");
+            assert!(
+                res.shown.iter().all(|&i| names.contains(&app.group.items[i].specimen)),
+                "a shown specimen is not in the selection"
+            );
+        });
+        self.step("the page tab strip switches pages and the records window opens", |app| {
+            for m in [Mode::Preview, Mode::Browser, Mode::Group, Mode::Aniso] {
+                app.mode = m;
+            }
+            app.tools.open(crate::tools::Win::Records);
+        });
+        self.step("the records window closes again", |app| {
+            app.tools.open.retain(|w| *w != crate::tools::Win::Records);
+        });
         self.step("the Save Graphics window lists the panes of the page", |app| {
             app.mode = Mode::Preview;
             app.shot_dlg = true;
