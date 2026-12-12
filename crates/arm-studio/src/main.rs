@@ -10,6 +10,7 @@ mod icon;
 mod plots;
 mod prefs;
 mod script;
+mod collection;
 mod selftest;
 mod shot;
 mod tools;

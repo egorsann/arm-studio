@@ -539,7 +539,7 @@ fn buf_of(sp: &Specimen) -> EditBuf {
 }
 
 pub fn edit_tab(app: &mut App, ui: &mut Ui) {
-    let Some(sp) = app.br_spec.clone() else { return };
+    let Some(sp) = app.cur_spec().cloned() else { return };
     if app.tools.edit_cache.is_none() {
         app.tools.edit_cache = Some(buf_of(&sp));
     }
@@ -583,7 +583,7 @@ pub fn edit_tab(app: &mut App, ui: &mut Ui) {
     if apply {
         match (pair_parse(&b.spec), pair_parse(&b.bed), pair_parse(&b.fold)) {
             (Ok(s), Ok(be), Ok(f)) => {
-                if let Some(x) = app.br_spec.as_mut() {
+                if let Some(x) = app.cur_spec_mut() {
                     let h = &mut x.header;
                     let o_old = h.orient;
                     let [n, si, la, lo, he, ro, ag, fo] = b.fields.clone();
@@ -619,7 +619,7 @@ pub fn edit_tab(app: &mut App, ui: &mut Ui) {
         }
         let sel = app.tools.edit_sel;
         if ui.add_enabled(sel.is_some(), egui::Button::new("Delete record")).on_hover_text("Removes the selected record (in memory until Save)").clicked() {
-            if let (Some(i), Some(x)) = (sel, app.br_spec.as_mut()) {
+            if let (Some(i), Some(x)) = (sel, app.cur_spec_mut()) {
                 if i < x.records.len() {
                     x.records.remove(i);
                     app.sel = vec![false; x.records.len()];
@@ -640,7 +640,7 @@ pub fn edit_tab(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.separator();
-    let Some(sp) = app.br_spec.clone() else { return };
+    let Some(sp) = app.cur_spec().cloned() else { return };
     let c = app.eff_coord(&sp);
     let mut note_edit: Option<(usize, String)> = None;
     egui::ScrollArea::both().id_salt("edit_recs").auto_shrink([false, false]).show(ui, |ui| {
@@ -671,7 +671,7 @@ pub fn edit_tab(app: &mut App, ui: &mut Ui) {
         });
     });
     if let Some((i, n)) = note_edit {
-        if let Some(x) = app.br_spec.as_mut() {
+        if let Some(x) = app.cur_spec_mut() {
             x.records[i].note = n;
             app.edit_dirty = true;
         }

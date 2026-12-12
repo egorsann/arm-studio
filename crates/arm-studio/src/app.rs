@@ -92,13 +92,16 @@ pub struct App {
     pub pv_files: Vec<PathBuf>,
     pub pv_specs: Vec<Specimen>,
     pub pv_cur: usize,
+    /// The cubes of the current file that are multi-selected (tree 2), in click order.
+    pub sel_cubes: Vec<usize>,
+    pub cube_rev: bool,
+    pub cube_filter: String,
 
     // Browser: specimen files of a folder
     pub br_dir: Option<PathBuf>,
     pub br_subdirs: Vec<PathBuf>,
     pub br_files: Vec<PathBuf>,
     pub br_cur: Option<usize>,
-    pub br_spec: Option<Specimen>,
     pub br_error: Option<String>,
     pub edit_dirty: bool,
 
@@ -293,11 +296,13 @@ impl App {
             pv_files: vec![],
             pv_specs: vec![],
             pv_cur: 0,
+            sel_cubes: vec![],
+            cube_rev: false,
+            cube_filter: String::new(),
             br_dir: None,
             br_subdirs: vec![],
             br_files: vec![],
             br_cur: None,
-            br_spec: None,
             br_error: None,
             edit_dirty: false,
             sel: vec![],
@@ -382,20 +387,13 @@ impl App {
 
     // ------------------------------------------------------------ current specimen
 
+    /// The current cube: the specimen selected in tree 2. One model for every page.
     pub fn cur_spec(&self) -> Option<&Specimen> {
-        match self.mode {
-            Mode::Preview => self.pv_specs.get(self.pv_cur),
-            Mode::Browser => self.br_spec.as_ref(),
-            _ => None,
-        }
+        self.pv_specs.get(self.pv_cur)
     }
 
     pub fn cur_spec_mut(&mut self) -> Option<&mut Specimen> {
-        match self.mode {
-            Mode::Preview => self.pv_specs.get_mut(self.pv_cur),
-            Mode::Browser => self.br_spec.as_mut(),
-            _ => None,
-        }
+        self.pv_specs.get_mut(self.pv_cur)
     }
 
     /// The coordinate system shown: the chosen one, or the best one available.
@@ -598,22 +596,13 @@ impl App {
         let key = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.br_subdirs.sort_by_key(key);
         self.br_files.sort_by_key(key);
-        let keep = self.br_cur.and_then(|i| self.br_files_prev_name(i));
         self.br_dir = Some(d.clone());
         self.prefs.browser_dir = Some(d);
+        // the selection is not kept here: refresh_file_list re-finds the old file by path and re-selects it
         self.br_cur = None;
-        if let Some(name) = keep {
-            if let Some(i) = self.br_files.iter().position(|f| f.file_name().map(|n| n.to_string_lossy().to_string()) == Some(name.clone())) {
-                self.br_cur = Some(i);
-            }
-        }
-        if self.br_cur.is_none() {
-            self.br_spec = None;
-        }
-    }
-
-    fn br_files_prev_name(&self, _i: usize) -> Option<String> {
-        None
+        self.pv_specs = vec![];
+        self.pv_cur = 0;
+        self.sel_cubes = vec![];
     }
 
     pub fn refresh_file_list(&mut self) {
@@ -623,48 +612,95 @@ impl App {
         }
         if let Some(c) = cur {
             if let Some(i) = self.br_files.iter().position(|f| *f == c) {
-                self.br_cur = Some(i);
+                self.select_file(i);
             }
         }
     }
 
+    /// Selects a file of the collection tree: its specimens become the cube list (tree 2) and the current cube, on
+    /// whichever page is open. A parse error is reported and leaves the cube list empty; nothing else is cleared.
     pub fn select_file(&mut self, i: usize) {
         let Some(p) = self.br_files.get(i).cloned() else { return };
         self.br_cur = Some(i);
-        if !is_rs3(&p) {
-            self.open_jr6_from_browser(p);
-            return;
-        }
-        match arm_core::rs3::read_file(&p) {
-            Ok(s) => {
-                self.br_spec = Some(s);
+        let parsed: Result<Vec<Specimen>, String> = if is_rs3(&p) {
+            arm_core::rs3::read_file(&p).map(|s| vec![s]).map_err(|e| e.to_string())
+        } else {
+            match std::fs::read_to_string(&p) {
+                Err(e) => Err(e.to_string()),
+                Ok(text) => match arm_core::jr6::parse_rows(&text) {
+                    Err(e) => Err(e),
+                    Ok(rows) => Ok(arm_core::jr6::make_specimens(&rows, &self.prefs.sym)),
+                },
+            }
+        };
+        match parsed {
+            Ok(specs) => {
+                self.pv_specs = specs;
                 self.br_error = None;
             }
             Err(e) => {
-                self.br_spec = None;
-                self.br_error = Some(e.to_string());
+                self.pv_specs = vec![];
+                self.br_error = Some(format!("{}: {e}", p.display()));
             }
         }
+        self.pv_cur = 0;
+        self.sel_cubes.retain(|k| *k < self.pv_specs.len());
         self.specimen_changed();
     }
 
-    /// A JR6 file picked in the Browser: a remanence anisotropy run (every step a Rema6 direction label) opens on the
-    /// Anisotropy page, with the AMS of the same core when one is found; demagnetization data open in Preview.
-    fn open_jr6_from_browser(&mut self, p: PathBuf) {
-        self.open_preview(vec![p]);
+    /// The cubes of the current file that tree 2 shows: ordered (A-Z or Z-A) and filtered by the filter box.
+    pub fn cube_rows(&self) -> Vec<usize> {
+        let names: Vec<String> = self.pv_specs.iter().map(|s| s.header.name.clone()).collect();
+        crate::collection::order(&names, self.cube_rev)
+            .into_iter()
+            .filter(|k| crate::collection::matches(&names[*k], &self.cube_filter))
+            .collect()
+    }
+
+    pub fn cur_cube(&self) -> usize {
+        self.pv_cur.min(self.pv_specs.len().saturating_sub(1))
+    }
+
+    pub fn set_cur_cube(&mut self, k: usize) {
+        if k < self.pv_specs.len() && k != self.pv_cur {
+            self.pv_cur = k;
+            self.specimen_changed();
+        }
+    }
+
+    /// Ctrl-click on a cube: adds it to the selection, or takes it out again.
+    pub fn toggle_cube(&mut self, k: usize) {
+        match self.sel_cubes.iter().position(|x| *x == k) {
+            Some(p) => {
+                self.sel_cubes.remove(p);
+            }
+            None => self.sel_cubes.push(k),
+        }
+    }
+
+    pub fn selected_cube_names(&self) -> Vec<String> {
+        self.sel_cubes.iter().filter_map(|k| self.pv_specs.get(*k).map(|s| s.header.name.clone())).collect()
     }
 
     pub fn step_specimen(&mut self, d: i32) {
         match self.mode {
-            Mode::Preview => {
-                let n = self.pv_specs.len() as i32;
-                if n > 0 {
-                    self.pv_cur = (self.pv_cur as i32 + d).clamp(0, n - 1) as usize;
-                    self.specimen_changed();
+            // small steps walk the cubes of the current file; big steps (Shift+Q / Shift+E) walk the files
+            Mode::Preview | Mode::Browser => {
+                if d.abs() >= 10 {
+                    let n = self.br_files.len() as i32;
+                    if n > 0 {
+                        let c = self.br_cur.map_or(if d > 0 { -1 } else { n }, |c| c as i32);
+                        let i = (c + d).clamp(0, n - 1) as usize;
+                        if Some(i) != self.br_cur {
+                            self.select_file(i);
+                        }
+                    }
+                } else {
+                    let k = crate::collection::step(self.pv_cur, self.pv_specs.len(), d);
+                    if k != self.pv_cur {
+                        self.set_cur_cube(k);
+                    }
                 }
-            }
-            Mode::Browser => {
-                self.step_browser_file(d);
             }
             Mode::Aniso => {
                 let n = self.aniso.tensors.len() as i32;
@@ -680,20 +716,12 @@ impl App {
         }
     }
 
-    pub fn step_browser_file(&mut self, d: i32) {
-        let n = self.br_files.len() as i32;
-        if n > 0 {
-            let c = self.br_cur.map_or(if d > 0 { -1 } else { n }, |c| c as i32);
-            let i = (c + d).clamp(0, n - 1) as usize;
-            if Some(i) != self.br_cur {
-                self.select_file(i);
-            }
-        }
-    }
-
     pub fn save_current(&mut self) {
-        let (Some(i), Some(sp)) = (self.br_cur, self.br_spec.clone()) else { return };
+        let (Some(i), Some(sp)) = (self.br_cur, self.cur_spec().cloned()) else { return };
         let Some(p) = self.br_files.get(i).cloned() else { return };
+        if !is_rs3(&p) {
+            return;
+        }
         match arm_core::rs3::write_file(&p, &sp) {
             Ok(()) => self.edit_dirty = false,
             Err(e) => self.err(format!("{}: {e}", p.display())),
@@ -862,7 +890,7 @@ impl App {
         if self.mode != Mode::Browser {
             return;
         }
-        if let Some(sp) = self.br_spec.as_mut() {
+        if let Some(sp) = self.cur_spec_mut() {
             sp.records.push(r);
             self.sel.push(false);
         }
@@ -902,10 +930,10 @@ impl App {
             self.step_specimen(1);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Q)) {
-            self.step_browser_file(-1);
+            self.step_specimen(-10);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E)) {
-            self.step_browser_file(1);
+            self.step_specimen(10);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Q)) {
             self.step_specimen(-1);
@@ -1019,7 +1047,9 @@ impl App {
                         Mode::Group => self.group = Default::default(),
                         Mode::Aniso => self.aniso = Default::default(),
                         Mode::Browser => {
-                            self.br_spec = None;
+                            self.pv_specs = vec![];
+                            self.pv_cur = 0;
+                            self.sel_cubes = vec![];
                             self.br_cur = None;
                         }
                     }
@@ -1543,7 +1573,7 @@ impl App {
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
-            if self.br_spec.is_none() {
+            if self.pv_specs.is_empty() {
                 let msg = self.br_error.clone().unwrap_or_else(|| {
                     if self.br_files.is_empty() {
                         "No specimen files (.rs3) or JR6 files in this folder. Choose another folder on the left.".into()
