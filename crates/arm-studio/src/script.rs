@@ -109,6 +109,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
                     "angle" => Angle,
                     "inclination" => Inclination,
                     "vgp" => Vgp,
+                    "records" => Records,
                     _ => About,
                 };
                 app.tools.open(x);

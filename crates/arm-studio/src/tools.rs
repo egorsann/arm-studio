@@ -19,6 +19,7 @@ pub enum Win {
     Angle,
     Inclination,
     Vgp,
+    Records,
     About,
 }
 
@@ -91,6 +92,10 @@ pub fn windows(app: &mut App, ctx: &egui::Context, _pal: &Pal) {
     settings_window(app, ctx);
     let open = app.tools.open.clone();
     for w in open {
+        // the records table has its own window below (it needs the whole app, not a calculator)
+        if matches!(w, Win::Records) {
+            continue;
+        }
         let mut keep = true;
         let title = match w {
             Win::Rotation => "Coordinate system rotation",
@@ -99,6 +104,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context, _pal: &Pal) {
             Win::Inclination => "Magnetic inclination",
             Win::Vgp => "VGP calculator",
             Win::About => "About ARM Studio",
+            Win::Records => "Specimen records", // unreachable: skipped in the loop above
         };
         let default_p = app.prefs.sym.default_params;
         let (lat, lon) = (app.prefs.site_lat, app.prefs.site_lon);
@@ -115,12 +121,29 @@ pub fn windows(app: &mut App, ctx: &egui::Context, _pal: &Pal) {
             Win::Inclination => inclination(ui, c),
             Win::Vgp => vgp_win(ui, c),
             Win::About => about(ui),
+            Win::Records => {}, // unreachable: skipped in the loop above
         });
         if !keep {
             app.tools.open.retain(|x| *x != w);
         }
     }
+    records_window(app, ctx);
     ged_window(app, ctx);
+}
+
+/// The table of the current cube's records (the old right-column list), as a window of its own.
+fn records_window(app: &mut App, ctx: &egui::Context) {
+    if !app.tools.open.contains(&Win::Records) {
+        return;
+    }
+    let mut keep = true;
+    egui::Window::new("Specimen records (table of the current cube)").open(&mut keep).resizable(true).default_pos([420.0, 120.0]).show(ctx, |ui| {
+        ui.set_width(420.0);
+        app.records_list(ui);
+    });
+    if !keep {
+        app.tools.open.retain(|x| *x != Win::Records);
+    }
 }
 
 fn result(ui: &mut Ui, t: &str) {

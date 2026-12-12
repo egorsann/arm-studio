@@ -1142,6 +1142,9 @@ impl App {
                 if item(ui, "VGP calculator", "", true) {
                     self.tools.open(crate::tools::Win::Vgp);
                 }
+                if item(ui, "Specimen records table", "", true) {
+                    self.tools.open(crate::tools::Win::Records);
+                }
                 ui.separator();
                 if item(ui, "Remanence anisotropy (AIRM / AARM)", "", true) {
                     self.mode = Mode::Aniso;
@@ -1213,25 +1216,41 @@ impl App {
         });
     }
 
-    fn coord_selector(&mut self, ui: &mut Ui) {
+    /// The bottom chip row of the data pages: coordinates as chips, the current cube's facts, the selection count and
+    /// the two import buttons that used to sit at the foot of the right column.
+    fn chip_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
         let avail: Vec<bool> = match self.cur_spec() {
             Some(sp) => Coord::ALL.iter().map(|&c| sp.header.orient.available(c)).collect(),
             None => vec![true, false, false, false],
         };
         let eff = self.cur_spec().map(|s| self.eff_coord(s)).unwrap_or(self.coord);
-        ui.label(RichText::new("Coordinates").strong());
-        ui.horizontal_wrapped(|ui| {
-            for (k, c) in Coord::ALL.iter().enumerate() {
-                let r = ui.add_enabled(avail[k], egui::Button::selectable(eff == *c, c.label())).on_hover_text(c.long());
-                if r.clicked() {
-                    self.coord = *c;
-                    self.zoom = None;
-                }
+        for (k, c) in Coord::ALL.iter().enumerate() {
+            let r = ui.add_enabled(avail[k], egui::Button::selectable(eff == *c, c.label())).on_hover_text(c.long());
+            if r.clicked() {
+                self.coord = *c;
+                self.zoom = None;
             }
+        }
+        ui.separator();
+        let facts = match self.cur_spec() {
+            Some(sp) => format!("{}  (n={} records, n={} selected)", sp.header.name, sp.records.len(), self.sel_cubes.len()),
+            None => "no specimen open".to_string(),
+        };
+        ui.label(RichText::new(facts).weak().monospace());
+        let w = ui.available_width();
+        ui.allocate_space(Vec2::new(w.max(0.0), 0.0));
+        if ui.small_button("Import geological data").on_hover_text("Read the _geo dependancy JSON of this folder").clicked() {
+            self.import_ged_all();
+        }
+        if ui.small_button("Import susceptibility").on_hover_text("Add a susceptibility column from an imported file").clicked() {
+            self.import_susceptibility(true);
+        }
         });
     }
 
-    fn records_list(&mut self, ui: &mut Ui) {
+
+    pub fn records_list(&mut self, ui: &mut Ui) {
         let Some(sp) = self.cur_spec().cloned() else { return };
         let hdr = ui.add(egui::Label::new(RichText::new("#    State").monospace().strong()).sense(Sense::click())).on_hover_text("Click here to deselect all records");
         if hdr.clicked() {
@@ -1324,6 +1343,7 @@ impl App {
         self.shortcuts(&ctx);
         egui::Panel::top("menubar").show(ui, |ui| self.menubar(ui));
         if matches!(self.mode, Mode::Preview | Mode::Browser) {
+            egui::Panel::bottom("chips").show_separator_line(false).show(ui, |ui| self.chip_row(ui));
             egui::Panel::bottom("infobar").show(ui, |ui| self.info_bar(ui));
         }
         // the collection and sub-specimen trees flank the data pages; the Anisotropy page keeps its own tensor list
@@ -1568,20 +1588,7 @@ impl App {
     // ------------------------------------------------------------ pages
 
     fn preview_page(&mut self, ui: &mut Ui) {
-        egui::Panel::right("pv_right").resizable(true).default_size(190.0).min_size(150.0).show(ui, |ui| {
-            self.coord_selector(ui);
-            ui.add_space(6.0);
-            ui.label(RichText::new("Records").strong());
-            let h = ui.available_height() - 76.0;
-            ui.allocate_ui(Vec2::new(ui.available_width(), h.max(60.0)), |ui| self.records_list(ui));
-            ui.add_space(4.0);
-            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Import geological data")).clicked() {
-                self.import_ged_all();
-            }
-            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Import susceptibility")).clicked() {
-                self.import_susceptibility(true);
-            }
-        });
+
         egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
             self.shot_rect = Some(rect);
@@ -1590,12 +1597,7 @@ impl App {
     }
 
     fn browser_page(&mut self, ui: &mut Ui) {
-        egui::Panel::right("br_right").resizable(true).default_size(180.0).min_size(140.0).show(ui, |ui| {
-            self.coord_selector(ui);
-            ui.add_space(6.0);
-            ui.label(RichText::new("Records").strong());
-            self.records_list(ui);
-        });
+
         egui::Panel::bottom("tabs").show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for t in Tab::ALL {
