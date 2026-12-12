@@ -87,11 +87,14 @@ pub fn sub_specimen_tree(app: &mut App, ui: &mut egui::Ui) {
                 t = t.color(egui::Color32::WHITE);
             }
             let tip = if cur {
-                "Shown in the cards; ctrl-click adds or removes it from the selection"
+                let n = app.cur_cube();
+                let recs = app.pv_specs.get(n).map(|sp| sp.records.len()).unwrap_or(0);
+                format!("Shown in the cards (n={recs} records); ctrl-click adds or removes it from the selection")
             } else {
-                "Click to show it in the cards; ctrl-click adds or removes it from the selection"
+                "Click to show it in the cards; ctrl-click adds or removes it from the selection".to_string()
             };
-            let resp = ui.add(egui::Button::selectable(cur, t).min_size(Vec2::new(ui.available_width(), 0.0)).on_hover_text(tip));
+            let mut resp = ui.add(egui::Button::selectable(cur, t).min_size(Vec2::new(ui.available_width(), 0.0)));
+            resp = resp.on_hover_text(tip);
             if resp.clicked() {
                 let mods = ui.input(|i| i.modifiers);
                 if mods.ctrl || mods.shift || mods.command {
