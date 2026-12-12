@@ -569,7 +569,7 @@ impl App {
         // the file is still there. The saved page then takes over when it still parses.
         if let Some(f) = app.prefs.file.clone() {
             if f.is_file() {
-                app.open_paths(vec![f]);
+                app.open_paths(vec![f.clone()]);
                 // whatever entry point took it, the browser shows where it lives again
                 if let Some(i) = app.br_files.iter().position(|p| *p == f) {
                     app.br_cur = Some(i);
