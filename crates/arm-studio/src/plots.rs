@@ -167,6 +167,68 @@ pub struct Net {
     pub proj: Proj,
 }
 
+/// Zoom and pan of the stereonet (Ctrl + scroll zooms about the pointer, plain scroll and middle-drag pan, Esc resets),
+/// the AMS Studio NetView scheme: `net_in_rect` folds it into a [`Net`] so every projection follows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NetView {
+    pub zoom: f32,
+    /// Shift of the net centre from the middle of the plot, in points.
+    pub off: Vec2,
+}
+
+impl Default for NetView {
+    fn default() -> Self {
+        NetView { zoom: 1.0, off: Vec2::ZERO }
+    }
+}
+
+impl NetView {
+    pub const MAX_ZOOM: f32 = 60.0;
+
+    pub fn is_zoomed(&self) -> bool {
+        self.zoom > 1.0001
+    }
+
+    pub fn reset(&mut self) {
+        *self = NetView::default();
+    }
+
+    /// Zooms by `factor`, keeping the point `p` (in screen coordinates) where it is.
+    pub fn zoom_about(&mut self, rect: Rect, p: Pos2, factor: f32) {
+        let new = (self.zoom * factor).clamp(1.0, Self::MAX_ZOOM);
+        let k = new / self.zoom;
+        let centre = rect.center();
+        let c_old = centre + self.off;
+        let c_new = p - (p - c_old) * k;
+        self.zoom = new;
+        self.off = c_new - centre;
+        self.clamp(rect);
+    }
+
+    /// Keeps the net from being pushed completely out of the plot.
+    pub fn clamp(&mut self, rect: Rect) {
+        if !self.is_zoomed() {
+            self.reset();
+            return;
+        }
+        let r = base_radius(rect) * self.zoom;
+        self.off.x = self.off.x.clamp_safe(-r, r);
+        self.off.y = self.off.y.clamp_safe(-r, r);
+    }
+}
+
+fn base_radius(rect: Rect) -> f32 {
+    (rect.width().min(rect.height()) * 0.5 - 22.0).max(10.0)
+}
+
+/// The net of `rect` as [`Net::in_rect`] builds it, then shifted and scaled by `view`.
+pub fn net_in_rect(rect: Rect, proj: Proj, view: &NetView) -> Net {
+    let mut n = Net::in_rect(rect, proj);
+    n.c += view.off;
+    n.r *= view.zoom;
+    n
+}
+
 impl Net {
     pub fn in_rect(rect: Rect, proj: Proj) -> Net {
         let r = (rect.width().min(rect.height()) * 0.5 - 22.0).max(10.0);

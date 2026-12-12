@@ -103,14 +103,45 @@ impl Harness {
         {
             // the anisotropy page's net uses the same picker: its hits carry a tensor index and an axis kind,
             // bit 1 for the specimen's own markers and bit 4 for the AMS comparison axes
-            let ahits = vec![(Pos2::new(10.0, 10.0), 1u8, 2usize, 0usize), (Pos2::new(500.0, 500.0), 4, 5, 1), (Pos2::new(20.0, 30.0), 1, 2, usize::MAX)];
+            let ahits = vec![(Pos2::new(10.0, 10.0), 1u8, 2usize, 0usize), (Pos2::new(500.0, 500.0), 4, 5, 1), (Pos2::new(20.0, 30.0), 1, 2, usize::MAX), (Pos2::new(30.0, 40.0), 1, 9usize, usize::MAX)];
             let ar = Rect::from_two_pos(Pos2::ZERO, Pos2::new(60.0, 60.0));
             h.step("the anisotropy net's rubber band picks the tensors inside it", move |_| {
-                assert_eq!(crate::app::band_pick(&ahits, ar, [true, true]), vec![2]);
+                assert_eq!(crate::app::band_pick(&ahits, ar, [true, true]), vec![2, 9]);
                 assert_eq!(crate::app::band_pick(&ahits, ar, [false, true]), Vec::<usize>::new());
                 assert!(crate::app::nearest_hit(&ahits, Some(Pos2::new(15.0, 15.0))).is_some());
+                // the K-axis mask: no modifier takes every axis and the measured directions, Ctrl only K1 ...
+                assert_eq!(crate::app::k_axis_mask(egui::Modifiers::NONE), [true, true, true]);
+                assert_eq!(crate::app::k_axis_mask(egui::Modifiers { ctrl: true, ..Default::default() }), [true, false, false]);
+                assert_eq!(crate::app::k_axis_mask(egui::Modifiers { shift: true, ..Default::default() }), [false, false, true]);
+                assert_eq!(crate::app::aniso_band_pick(&ahits, ar, [true, true, true]), vec![2, 9]);
+                assert_eq!(crate::app::aniso_band_pick(&ahits, ar, [true, false, false]), vec![2]);
+                assert_eq!(crate::app::aniso_band_pick(&ahits, ar, [false, true, false]), Vec::<usize>::new());
             });
         }
+        h.step("the stereonet zoom scales the net and clamps at MAX_ZOOM", move |_| {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+            let mut v = crate::plots::NetView::default();
+            assert!(!v.is_zoomed());
+            let flat = crate::plots::net_in_rect(rect, crate::plots::Proj::Lambert, &v);
+            v.zoom_about(rect, egui::pos2(300.0, 100.0), 2.0);
+            assert!(v.is_zoomed() && (v.zoom - 2.0).abs() < 1e-4);
+            let zoomed = crate::plots::net_in_rect(rect, crate::plots::Proj::Lambert, &v);
+            assert!((zoomed.r / flat.r - v.zoom).abs() < 1e-3, "the radius follows the zoom");
+            for _ in 0..40 {
+                v.zoom_about(rect, egui::pos2(300.0, 100.0), 2.0);
+            }
+            assert!((v.zoom - crate::plots::NetView::MAX_ZOOM).abs() < 1e-3, "the zoom clamps");
+            v.reset();
+            assert_eq!(v, crate::plots::NetView::default());
+        });
+        h.step("esc clears what the bands picked", move |app| {
+            app.sel.resize(4, false);
+            app.sel[1] = true;
+            app.aniso.picked = vec![0];
+            app.clear_selections();
+            assert!(app.sel.iter().all(|s| !s));
+            assert!(app.aniso.picked.is_empty());
+        });
         h.walk();
         h
     }

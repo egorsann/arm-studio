@@ -196,6 +196,10 @@ pub struct App {
     pub sel: Vec<bool>,
     /// where a rubber-band drag on a stereonet went down (None when no drag is running)
     net_press: Option<Pos2>,
+    /// zoom / pan of each interactive net, by the key its call site passes to `net_plot`
+    pub net_views: std::collections::HashMap<u8, plots::NetView>,
+    /// zoom / pan of the Anisotropy page's net
+    pub aniso_zoom: plots::NetView,
     pub sel_anchor: Option<usize>,
     pub lim: (Option<usize>, Option<usize>),
     pub include_origin: bool,
@@ -428,6 +432,37 @@ pub fn band_pick(hits: &[(Pos2, u8, usize, usize)], r: Rect, mask: [bool; 2]) ->
     out
 }
 
+/// Which K axes a rubber band may touch on the Anisotropy net: no modifier = all three, Ctrl = K1, Alt = K2, Shift = K3
+/// (the AMS Studio axis_mask scheme, same letters as there).
+pub fn k_axis_mask(m: egui::Modifiers) -> [bool; 3] {
+    let (a, b, c) = (m.ctrl || m.command, m.alt, m.shift);
+    if !(a || b || c) {
+        [true; 3]
+    } else {
+        [a, b, c]
+    }
+}
+
+/// The tensors whose drawn markers of the allowed K axes sit inside the released band. Kind bit 1 marks the specimen's own
+/// markers (aux = axis 0..2, or usize::MAX for a measured remanence direction), bit 4 the AMS comparison axes. Measured
+/// directions only join when no modifier is held - with a K-axis filter they are not part of it.
+pub fn aniso_band_pick(hits: &[(Pos2, u8, usize, usize)], r: Rect, mask: [bool; 3]) -> Vec<usize> {
+    let all = mask == [true, true, true];
+    let mut out: Vec<usize> = vec![];
+    for (q, bits, t, aux) in hits.iter() {
+        let ok = if *bits & 1 != 0 {
+            if *aux == usize::MAX { all } else { mask[*aux] }
+        } else {
+            mask[(*aux).min(2)]
+        };
+        if ok && r.contains(*q) && !out.contains(t) {
+            out.push(*t);
+        }
+    }
+    out.sort();
+    out
+}
+
 /// The nearest marker to `at` within 12 px (for the Alt + hover label).
 pub fn nearest_hit(hits: &[(Pos2, u8, usize, usize)], at: Option<Pos2>) -> Option<&(Pos2, u8, usize, usize)> {
     let at = at?;
@@ -437,6 +472,14 @@ pub fn nearest_hit(hits: &[(Pos2, u8, usize, usize)], at: Option<Pos2>) -> Optio
 }
 
 impl App {
+    /// Esc clears what the bands picked on every net (the AMS Studio behaviour): specimen records and anisotropy tensors.
+    pub fn clear_selections(&mut self) {
+        for s in self.sel.iter_mut() {
+            *s = false;
+        }
+        self.aniso.picked.clear();
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>) -> App {
         let prefs = Prefs::load();
         apply_style(&cc.egui_ctx, prefs.dark);
@@ -471,6 +514,8 @@ impl App {
             edit_dirty: false,
             sel: vec![],
             net_press: None,
+            net_views: Default::default(),
+            aniso_zoom: Default::default(),
             sel_anchor: None,
             lim: (None, None),
             include_origin: false,
@@ -1546,7 +1591,7 @@ impl App {
             }
             Mode::Aniso => {
                 let pal = self.pal();
-                let r = crate::aniso_ui::page(&mut self.aniso, ui, &mut self.prefs, &pal);
+                let r = crate::aniso_ui::page(&mut self.aniso, ui, &mut self.prefs, &pal, &mut self.aniso_zoom);
                 self.shot_rect = r;
             }
         }
@@ -1557,6 +1602,21 @@ impl App {
         self.messages(&ctx);
         self.update_window(&ctx);
         self.handle_shot(&ctx);
+        // Esc with nothing open clears the band selections of every net; an open menu or dialog closes by itself
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(&ctx) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                // selection first, then the zooms back - the AMS Studio order
+                let had = self.sel.iter().any(|s| *s) || !self.aniso.picked.is_empty();
+                if had {
+                    self.clear_selections();
+                } else {
+                    for v in self.net_views.values_mut() {
+                        v.reset();
+                    }
+                    self.aniso_zoom.reset();
+                }
+            }
+        }
         crate::script::step(self, &ctx);
         // remember settings, the open file and the window size
         let pg = format!("{}:{}:{}", mode_token(self.mode), tab_token(self.tab), coord_token(self.coord));
@@ -1672,7 +1732,7 @@ impl App {
         let c = self.eff_coord(&sp);
         match tag {
             PlotTag::Stereo => {
-                self.net_plot(ui, inner, &sp, c, true, false);
+                self.net_plot(ui, inner, &sp, c, true, false, 0);
             }
             PlotTag::Zijd => {
                 self.zijd_plot(ui, inner, &sp, c, false);
@@ -1834,10 +1894,12 @@ impl App {
 
     /// Spherical projection of the demagnetization path with analyses on top. The window also takes the pointer:
     /// a drag draws a rubber band that selects the markers inside it (the AMS Studio basics).
-    fn net_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool) {
+    fn net_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool, zk: u8) {
         let pal = self.pal();
         let p = ui.painter_at(rect);
-        let net = plots::Net::in_rect(rect, self.prefs.proj);
+        // the zoom state of this net (Ctrl + scroll zooms about the pointer; plain scroll and middle-drag pan)
+        let mut view = self.net_views.get(&zk).copied().unwrap_or_default();
+        let net = plots::net_in_rect(rect, self.prefs.proj, &view);
         let geo = c != Coord::Spec;
         net.frame(&p, &pal, if geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
         plots::hemisphere_legend(&p, rect, &pal);
@@ -1907,8 +1969,28 @@ impl App {
         let resp = ui
             .interact(rect, ui.scope_id().with(("net_band", rect.min.x.to_bits() ^ rect.min.y.to_bits())), Sense::drag())
             .on_hover_text(
-                "Drag a rectangle to select the directions inside it (it replaces the current selection). Ctrl picks only the demagnetization directions, Alt only the saved analyses; with no modifier both count. Alt + hover labels the nearest marker.",
+                "Drag a rectangle to select the directions inside it (it replaces the current selection). Ctrl picks only the demagnetization directions, Alt only the saved analyses; with no modifier both count. Ctrl + scroll zooms about the pointer, plain scroll and middle-drag pan a zoomed net, Esc resets. Alt + hover labels the nearest marker.",
             );
+    if resp.hovered() {
+        if let Some(h) = resp.hover_pos() {
+            let (zd, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if (zd - 1.0).abs() > 1e-4 {
+                view.zoom_about(rect, h, zd.powf(0.7));
+            } else if view.is_zoomed() && scroll != Vec2::ZERO && !(mods.ctrl || mods.command) {
+                view.off += scroll;
+                view.clamp(rect);
+            }
+        }
+    }
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        view.off += resp.drag_delta();
+        view.clamp(rect);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    if view.is_zoomed() {
+        plots::text(&ui.painter_at(rect), egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0), egui::Align2::LEFT_BOTTOM, format!("zoom \u{d7}{:.1}   Esc resets", view.zoom), 11.0, pal.weak);
+    }
+    *self.net_views.entry(zk).or_default() = view;
         if resp.drag_started() {
             self.net_press = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos());
         }
@@ -2115,7 +2197,7 @@ impl App {
         let i01 = self.card(ui, PlotTag::Zijd, r01);
         let i10 = self.card(ui, PlotTag::Decay, r10);
         let i11 = self.card(ui, PlotTag::Susc, r11);
-        self.net_plot(ui, i00, &sp, c, true, false);
+        self.net_plot(ui, i00, &sp, c, true, false, 1);
         self.zijd_plot(ui, i01, &sp, c, false);
         let show = self.preview_module_show(preview);
         self.module_plot(ui, i10, &sp, c, show, true, [false, self.decay_log_y]);
@@ -2379,7 +2461,7 @@ impl App {
         let side = 200.0;
         let res_h = 46.0;
         let plot = Rect::from_min_max(rect.min, Pos2::new(rect.right() - side - 6.0, rect.bottom() - res_h - 4.0));
-        self.net_plot(ui, plot, &sp, c, false, true);
+        self.net_plot(ui, plot, &sp, c, false, true, 2);
         let resr = Rect::from_min_max(Pos2::new(rect.left(), plot.bottom() + 4.0), Pos2::new(plot.right(), rect.bottom()));
         let m = sp.header.orient.matrix(c).unwrap_or(I3);
         let (l1, l2) = self.limit_names();

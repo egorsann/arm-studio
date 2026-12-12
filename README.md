@@ -28,7 +28,7 @@
   and the angles between the axes. Press **W** to switch between in-phase and out-of-phase AMS (with a red outline
   reminder while out-of-phase AMS is shown, disableable via the hover popup or `View > Highlight out-of-phase AMS`).
   Table export to CSV. Use **Q / E** (or Up / Down) to step through specimens and **Shift+Q / Shift+E** to step between files in the browser folder.
-  On that page's net the pointer works like everywhere else: a rubber-band drag selects the specimens inside it (their axes light up, a *Selected (n=k)* counter and a clear button appear in the header row), Ctrl narrows the band to the specimen's own markers, Alt to the AMS comparison axes, and Alt + hover labels the nearest marker.
+  On that page's net the pointer works like everywhere else: a rubber-band drag selects the specimens inside it (their axes light up, a *Selected (n=k)* counter and a clear button appear in the header row), With no modifier every K axis counts in the band; Ctrl picks only K1, Alt only K2 and Shift only K3 (the AMS Studio scheme), measured directions join when nothing is held, Esc clears the selection, and Alt + hover labels the nearest marker.
 * **Tools**: coordinate system rotation, plane from two lineations, angle between vectors, magnetic inclination, VGP
   calculator; Geological file editor; Settings (projection, Zijderveld orientation, symbols in step names, default
   orientation parameters, default site, startup update check).

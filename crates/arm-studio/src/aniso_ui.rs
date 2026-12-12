@@ -285,7 +285,7 @@ pub fn axis_angle(a: V3, b: V3) -> f64 {
     x.min(180.0 - x)
 }
 
-pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<Rect> {
+pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal, zoom: &mut plots::NetView) -> Option<Rect> {
     if let Some(m) = a.msg.clone() {
         let mut close = false;
         egui::Window::new("Remanence anisotropy").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
@@ -362,7 +362,7 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
         });
         let rect = ui.available_rect_before_wrap();
         out = Some(rect);
-        net(a, ui, rect, prefs, pal);
+        net(a, ui, rect, prefs, pal, zoom);
     });
     out
 }
@@ -412,10 +412,13 @@ fn phase_buttons(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs) {
     }
 }
 
-fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
+fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &mut plots::NetView) {
     ui.painter().rect(rect, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
     let p = ui.painter_at(rect);
-    let net = plots::Net::in_rect(rect.shrink2(Vec2::new(0.0, 14.0)), prefs.proj);
+    let net = plots::net_in_rect(rect.shrink2(Vec2::new(0.0, 14.0)), prefs.proj, zoom);
+    if zoom.is_zoomed() {
+        plots::text(&p, egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, format!("zoom \u{d7}{:.1}   Esc resets", zoom.zoom), 11.0, pal.weak);
+    }
     net.frame(&p, pal, if a.geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
     plots::text_bold(&p, rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, if a.geo { "GEO" } else { "SPEC" }, 12.5, pal.fg);
     plots::text(&p, rect.left_top() + Vec2::new(10.0, 28.0), Align2::LEFT_TOP, format!("{}, lower hemisphere", prefs.proj.label()), 11.5, pal.weak);
@@ -469,8 +472,24 @@ fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
     let resp = ui
         .interact(rect, ui.scope_id().with(("aniso_band", rect.min.x.to_bits() ^ rect.min.y.to_bits())), egui::Sense::drag())
         .on_hover_text(
-            "Drag a rectangle to select the specimens inside it (it replaces the selection and their axes light up). Ctrl picks only the specimen's own markers (remanence axes, measured directions), Alt only the AMS comparison axes; with no modifier both count. Alt + hover labels the nearest marker.",
+            "Drag a rectangle to select the specimens whose markers sit inside it (it replaces the selection and their axes light up). With no modifier every K axis counts; Ctrl picks only K1, Alt only K2, Shift only K3 - the AMS Studio scheme. Measured directions join when nothing is held, Esc clears the selection (and with nothing selected takes a zoomed net back), Ctrl + scroll zooms about the pointer, and Alt + hover labels the nearest marker.",
         );
+    if resp.hovered() {
+        if let Some(h) = resp.hover_pos() {
+            let (zd, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if (zd - 1.0).abs() > 1e-4 {
+                zoom.zoom_about(rect.shrink2(Vec2::new(0.0, 14.0)), h, zd.powf(0.7));
+            } else if zoom.is_zoomed() && scroll != Vec2::ZERO && !(mods.ctrl || mods.command) {
+                zoom.off += scroll;
+                zoom.clamp(rect.shrink2(Vec2::new(0.0, 14.0)));
+            }
+        }
+    }
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        zoom.off += resp.drag_delta();
+        zoom.clamp(rect.shrink2(Vec2::new(0.0, 14.0)));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     if resp.drag_started() {
         a.net_press = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos());
     }
@@ -485,7 +504,7 @@ fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
             if let Some(b) = ui.input(|i| i.pointer.latest_pos()) {
                 let r = egui::Rect::from_two_pos(a0, b);
                 if (a0 - b).length() > 4.0 {
-                    a.picked = crate::app::band_pick(&hits, r, crate::app::band_mask(mods));
+                    a.picked = crate::app::aniso_band_pick(&hits, r, crate::app::k_axis_mask(mods));
                 }
             }
         }
