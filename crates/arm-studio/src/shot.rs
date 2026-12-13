@@ -376,12 +376,21 @@ fn arm_source(app: &mut App, file: &Path, cube: Option<&str>) -> Result<PathBuf,
             }
         }
     }
+    // the tail after ARMNAMES: is for machines - AMS Studio turns it into clickable chips so a cube without its own
+    // run still leads to the runs that do exist (B20, B28, ...) instead of a dead end of text
+    let mut uniq: Vec<String> = Vec::new();
+    for n in &names {
+        if !uniq.contains(n) {
+            uniq.push(n.clone());
+        }
+    }
     Err(format!(
-        "no file in {} holds a specimen{} ({} read, names seen: {})",
+        "no file in {} holds a specimen{} ({} read, names seen: {})\n|ARMNAMES:{}",
         parent.display(),
         cube.map_or(String::new(), |c| format!(" named {c}")),
         tried,
-        if names.is_empty() { "none".to_string() } else { names.join(", ") }
+        if uniq.is_empty() { "none".to_string() } else { uniq.join(", ") },
+        uniq.join(",")
     ))
 }
 
