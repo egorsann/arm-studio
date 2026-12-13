@@ -285,6 +285,44 @@ fn arm_source(app: &mut App, file: &Path, cube: Option<&str>) -> Result<PathBuf,
         sib.sort();
         cands.extend(sib);
     }
+    // and the ancestors of that folder, up to four levels: the AMS tree keeps its records in core_samples_AMS/<id>_AMS/
+    // while the ARM runs live under a sibling core_samples_ARM/..., so a sibling-only search never reaches them -
+    // this is why the user's Kaz folders always ended in the matching error (2026-12-13)
+    let mut up = parent.as_path();
+    for _ in 0..4 {
+        match up.parent() {
+            Some(p) if p != up => {
+                up = p;
+                let root = up.to_path_buf();
+                let mut found: Vec<PathBuf> = Vec::new();
+                let mut stack = vec![root.clone()];
+                let mut visited = 0;
+                while let Some(dir) = stack.pop() {
+                    visited += 1;
+                    if visited > 400 || found.len() > 120 {
+                        break;
+                    }
+                    let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                    for e in rd.filter_map(|e| e.ok()) {
+                        let path = e.path();
+                        if path.is_dir() {
+                            stack.push(path);
+                        } else if matches!(path.extension().and_then(|x| x.to_str()), Some("jr6") | Some("jra") | Some("rs3") | Some("rsf")) {
+                            found.push(path);
+                        }
+                    }
+                }
+                found.sort();
+                for f in found {
+                    if cands.iter().any(|c| *c == f) {
+                        continue;
+                    }
+                    cands.push(f);
+                }
+            }
+            _ => break,
+        }
+    }
     let mut tried = 0;
     let mut names: Vec<String> = Vec::new();
     for c in &cands {
@@ -299,6 +337,43 @@ fn arm_source(app: &mut App, file: &Path, cube: Option<&str>) -> Result<PathBuf,
         match cube {
             Some(k) if app.pv_specs.iter().any(|sp| sp.header.name == k) => return Ok(c.clone()),
             _ => {}
+        }
+    }
+    // second pass for trees that name specimens "<core>_<cube>" (002_A23) while the asking program calls them by the
+    // cube alone: retry as <core>_<cube>, the core being the digit run in the asking file's own stem (ER26PB012_use -> 012)
+    if let Some(k) = cube {
+        let digits = file
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .and_then(|stem| stem.split(['_', '.', '-']).next())
+            .and_then(|tok| {
+                // the last digit run of the first token: ER26PB012_use -> 012, demo_AMS -> nothing
+                let cs: Vec<char> = tok.chars().collect();
+                let mut end = cs.len();
+                while end > 0 && !cs[end - 1].is_numeric() {
+                    end -= 1;
+                }
+                if end == 0 {
+                    return None;
+                }
+                let mut start = end;
+                while start > 0 && cs[start - 1].is_numeric() {
+                    start -= 1;
+                }
+                Some(cs[start..end].iter().collect::<String>())
+            })
+            .and_then(|d| d.parse::<u32>().ok())
+            .map(|n| format!("{n:03}"));
+        if let Some(core) = digits {
+            let want = format!("{core}_{k}");
+            for c in &cands {
+                app.set_browser_dir(c.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf());
+                let Some(idx) = app.br_files.iter().position(|p| p == c) else { continue };
+                app.select_file(idx);
+                if app.pv_specs.iter().any(|sp| sp.header.name == want) {
+                    return Ok(c.clone());
+                }
+            }
         }
     }
     Err(format!(
