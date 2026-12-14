@@ -299,7 +299,7 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal, zoom: &mut
             a.msg = None;
         }
     }
-    egui::Panel::left("an_specs").resizable(true).default_size(190.0).min_size(150.0).show(ui, |ui| {
+    egui::Panel::left("an_specs").resizable(true).default_size(200.0).min_size(160.0).show(ui, |ui| {
         ui.label("Open the JR6 file of the AIRM / AARM measurement, then the .ams file of the same specimens.");
         ui.horizontal(|ui| {
             if ui.button("Open JR6 ...").clicked() {
@@ -314,10 +314,16 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal, zoom: &mut
         }
         ui.separator();
         ui.label(RichText::new(format!("Specimens (n={})", a.tensors.len())).strong());
-        let mut pick = None;
         let wn = (0..a.tensors.len()).map(|i| a.label(i).chars().count()).max().unwrap_or(4);
-        let h = ui.available_height() - 34.0;
-        egui::ScrollArea::vertical().max_height(h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+        // Reserve bottom space for the export button first so it never collides with the scroll list.
+        egui::Panel::bottom("an_specs_export").frame(egui::Frame::NONE).show(ui, |ui| {
+            ui.add_space(4.0);
+            if ui.add_enabled(!a.tensors.is_empty(), egui::Button::new("Save table (.csv) ...").min_size(Vec2::new(ui.available_width(), 26.0))).clicked() {
+                a.save_table(prefs);
+            }
+        });
+        let mut pick = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, t) in a.tensors.iter().enumerate() {
                 let mark = if a.ams_of(i).is_some() { " AMS" } else { "" };
                 let label = RichText::new(format!("{:<wn$} (n={}){mark}", a.label(i), t.n_positions)).monospace();
@@ -334,12 +340,10 @@ pub fn page(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal, zoom: &mut
         if let Some(i) = pick {
             a.cur = i;
         }
-        if ui.add_enabled(!a.tensors.is_empty(), egui::Button::new("Save table (.csv) ...").min_size(Vec2::new(ui.available_width(), 26.0))).clicked() {
-            a.save_table(prefs);
-        }
     });
+    // Put the table across the bottom before the right detail panel so all 13 columns have room.
+    egui::Panel::bottom("an_table").resizable(true).default_size(165.0).min_size(90.0).show(ui, |ui| table(a, ui));
     egui::Panel::right("an_detail").resizable(true).default_size(330.0).min_size(260.0).show(ui, |ui| detail(a, ui, pal));
-    egui::Panel::bottom("an_table").resizable(true).default_size(170.0).min_size(90.0).show(ui, |ui| table(a, ui));
     let mut out = None;
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -412,62 +416,19 @@ fn phase_buttons(a: &mut Aniso, ui: &mut Ui, prefs: &mut Prefs) {
     }
 }
 
+/// Draws the anisotropy stereonet headlessly (no pointer interaction) for `--stereo-png`.
+pub(crate) fn draw_net_headless(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal) {
+    let mut zoom = plots::NetView::default();
+    draw_net_inner(a, ui, rect, prefs, pal, &mut zoom, false);
+}
+
 fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &mut plots::NetView) {
-    ui.painter().rect(rect, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
-    let p = ui.painter_at(rect);
-    let net = plots::net_in_rect(rect.shrink2(Vec2::new(0.0, 14.0)), prefs.proj, zoom);
-    if zoom.is_zoomed() {
-        plots::text(&p, egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, format!("zoom \u{d7}{:.1}   Esc resets", zoom.zoom), 11.0, pal.weak);
-    }
-    net.frame(&p, pal, if a.geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
-    plots::text_bold(&p, rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, if a.geo { "GEO" } else { "SPEC" }, 12.5, pal.fg);
-    plots::text(&p, rect.left_top() + Vec2::new(10.0, 28.0), Align2::LEFT_TOP, format!("{}, lower hemisphere", prefs.proj.label()), 11.5, pal.weak);
-    // legend
-    let mut y = rect.top() + 12.0;
-    for k in 0..3 {
-        let q = egui::pos2(rect.right() - 128.0, y + 6.0);
-        plots::marker(&p, q, 5.0, K_MARK[k], K_COL[k], true, pal.bg, false);
-        plots::marker(&p, q + Vec2::new(16.0, 0.0), 5.0, K_MARK[k], K_COL[k], false, pal.bg, false);
-        plots::text(&p, q + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("K{}", k + 1), 12.0, pal.fg);
-        y += 17.0;
-    }
-    plots::text(&p, egui::pos2(rect.right() - 136.0, y + 4.0), Align2::LEFT_CENTER, "filled remanence, open AMS", 10.5, pal.weak);
-    if !a.all {
-        plots::marker(&p, egui::pos2(rect.right() - 130.0, y + 22.0), 2.6, Marker::Circle, pal.weak, true, pal.bg, false);
-        plots::text(&p, egui::pos2(rect.right() - 122.0, y + 22.0), Align2::LEFT_CENTER, "measured remanences", 10.5, pal.weak);
-    }
+    let hits = draw_net_inner(a, ui, rect, prefs, pal, zoom, true);
     if a.tensors.is_empty() {
         return;
     }
-    // every marker drawn here reports where it landed, so the rubber band and the Alt + hover label can use it
-    let mut hits: Vec<(egui::Pos2, u8, usize, usize)> = vec![];
-    let list: Vec<usize> = if a.all { (0..a.tensors.len()).collect() } else { vec![a.cur.min(a.tensors.len() - 1)] };
-    for &i in &list {
-        let m = a.matrix(i);
-        let strong = !a.all || i == a.cur;
-        let r = 4.0 + if strong { 2.0 } else { 0.0 };
-        if !a.hide_ams {
-            if let Some(s) = a.ams_of(i) {
-                let (_, v) = s.axes_of(a.out_phase);
-                for k in 0..3 {
-                    let (q, _) = net.pos(lower(mat_vec(&m, v[k])));
-                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg, a.picked.contains(&i));
-                    hits.push((q, 4, i, k));
-                }
-            }
-        }
-        let t = &a.tensors[i];
-        for k in 0..3 {
-            let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[k])));
-            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg, a.picked.contains(&i));
-            hits.push((q, 1, i, k));
-        }
-        if a.all && i == a.cur {
-            let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[0])));
-            plots::text(&p, q + Vec2::new(8.0, -8.0), Align2::LEFT_BOTTOM, a.label(i), 11.0, pal.fg);
-        }
-    }
-    // the pointer: rubber band selects specimens (like every other net), Alt + hover labels the nearest marker
+    let p = ui.painter_at(rect);
+    let net_rect = rect.shrink2(Vec2::new(0.0, 14.0));
     let mods = ui.input(|i| i.modifiers);
     let resp = ui
         .interact(rect, ui.scope_id().with(("aniso_band", rect.min.x.to_bits() ^ rect.min.y.to_bits())), egui::Sense::drag())
@@ -478,16 +439,16 @@ fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &
         if let Some(h) = resp.hover_pos() {
             let (zd, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
             if (zd - 1.0).abs() > 1e-4 {
-                zoom.zoom_about(rect.shrink2(Vec2::new(0.0, 14.0)), h, zd.powf(0.7));
+                zoom.zoom_about(net_rect, h, zd.powf(0.7));
             } else if zoom.is_zoomed() && scroll != Vec2::ZERO && !(mods.ctrl || mods.command) {
                 zoom.off += scroll;
-                zoom.clamp(rect.shrink2(Vec2::new(0.0, 14.0)));
+                zoom.clamp(net_rect);
             }
         }
     }
     if resp.dragged_by(egui::PointerButton::Middle) {
         zoom.off += resp.drag_delta();
-        zoom.clamp(rect.shrink2(Vec2::new(0.0, 14.0)));
+        zoom.clamp(net_rect);
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     if resp.drag_started() {
@@ -519,8 +480,40 @@ fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &
             plots::label_box(&p, rect, nearest.0, text, pal);
         }
     }
+}
+
+fn draw_net_inner(a: &Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &plots::NetView, border: bool) -> Vec<(egui::Pos2, u8, usize, usize)> {
+    if border {
+        ui.painter().rect(rect, 4.0, pal.bg, Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(rect, 0.0, pal.bg);
+    }
+    let p = ui.painter_at(rect);
+    let net_rect = rect.shrink2(Vec2::new(0.0, 14.0));
+    let net = plots::net_in_rect(net_rect, prefs.proj, zoom);
+    net.frame(&p, pal, if a.geo { ["N", "E", "S", "W"] } else { ["+X", "+Y", "-X", "-Y"] });
+    plots::text_bold(&p, rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, if a.geo { "GEO" } else { "SPEC" }, 12.5, pal.fg);
+    plots::text(&p, rect.left_top() + Vec2::new(10.0, 28.0), Align2::LEFT_TOP, format!("{}, lower hemisphere", prefs.proj.label()), 11.5, pal.weak);
+    // legend
+    let mut y = rect.top() + 12.0;
+    for k in 0..3 {
+        let q = egui::pos2(rect.right() - 128.0, y + 6.0);
+        plots::marker(&p, q, 5.0, K_MARK[k], K_COL[k], true, pal.bg, false);
+        plots::marker(&p, q + Vec2::new(16.0, 0.0), 5.0, K_MARK[k], K_COL[k], false, pal.bg, false);
+        plots::text(&p, q + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("K{}", k + 1), 12.0, pal.fg);
+        y += 17.0;
+    }
+    plots::text(&p, egui::pos2(rect.right() - 136.0, y + 4.0), Align2::LEFT_CENTER, "filled remanence, open AMS", 10.5, pal.weak);
     if !a.all {
-        // the magnetizing directions and measured remanences of the shown specimen
+        plots::marker(&p, egui::pos2(rect.right() - 130.0, y + 22.0), 2.6, Marker::Circle, pal.weak, true, pal.bg, false);
+        plots::text(&p, egui::pos2(rect.right() - 122.0, y + 22.0), Align2::LEFT_CENTER, "measured remanences", 10.5, pal.weak);
+    }
+    let mut hits: Vec<(egui::Pos2, u8, usize, usize)> = vec![];
+    if a.tensors.is_empty() {
+        return hits;
+    }
+    // Draw measured remanences first and collect their hits BEFORE returning so rubber-band and Alt+hover see them.
+    if !a.all {
         let i = a.cur.min(a.tensors.len() - 1);
         let m = a.matrix(i);
         for meas in a.tensors[i].measurements.iter().filter(|x| x.used) {
@@ -529,6 +522,36 @@ fn net(a: &mut Aniso, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, zoom: &
             hits.push((q, 1, i, usize::MAX));
         }
     }
+    let list: Vec<usize> = if a.all { (0..a.tensors.len()).collect() } else { vec![a.cur.min(a.tensors.len() - 1)] };
+    for &i in &list {
+        let m = a.matrix(i);
+        let strong = !a.all || i == a.cur;
+        let r = 4.0 + if strong { 2.0 } else { 0.0 };
+        if !a.hide_ams {
+            if let Some(s) = a.ams_of(i) {
+                let (_, v) = s.axes_of(a.out_phase);
+                for k in 0..3 {
+                    let (q, _) = net.pos(lower(mat_vec(&m, v[k])));
+                    plots::marker(&p, q, r + 1.0, K_MARK[k], K_COL[k], false, pal.bg, a.picked.contains(&i));
+                    hits.push((q, 4, i, k));
+                }
+            }
+        }
+        let t = &a.tensors[i];
+        for k in 0..3 {
+            let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[k])));
+            plots::marker(&p, q, r, K_MARK[k], K_COL[k], true, pal.bg, a.picked.contains(&i));
+            hits.push((q, 1, i, k));
+        }
+        if a.all && i == a.cur {
+            let (q, _) = net.pos(lower(mat_vec(&m, t.vecs[0])));
+            plots::text(&p, q + Vec2::new(8.0, -8.0), Align2::LEFT_BOTTOM, a.label(i), 11.0, pal.fg);
+        }
+    }
+    if zoom.is_zoomed() {
+        plots::text(&p, egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, format!("zoom \u{d7}{:.1}   Esc resets", zoom.zoom), 11.0, pal.weak);
+    }
+    hits
 }
 
 fn detail(a: &Aniso, ui: &mut Ui, pal: &Pal) {

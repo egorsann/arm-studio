@@ -658,7 +658,7 @@ pub struct XyConf<'a> {
 
 pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Series]) -> Map {
     p.rect_filled(rect, 0.0, pal.bg);
-    let inner = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top() + 26.0), Pos2::new(rect.right() - 30.0, rect.bottom() - 30.0));
+    let inner = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top() + 26.0), Pos2::new(rect.right() - 44.0, rect.bottom() - 30.0));
     let x_log = conf.x_log && conf.x_names.is_none();
     let y_log = conf.y_log;
     let tf = |v: f64, log: bool| if log { if v > 0.0 { v.log10() } else { f64::NAN } } else { v };
@@ -756,10 +756,10 @@ pub fn xy_plot(p: &Painter, rect: Rect, pal: &Pal, conf: &XyConf, series: &[Seri
             }
         }
     }
-    text(p, Pos2::new(inner.right() + 6.0, inner.bottom() + 4.0), egui::Align2::LEFT_TOP, conf.x_label, 11.0, pal.weak);
-    text(p, Pos2::new(rect.left() + 6.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, conf.y_label, 11.0, pal.weak);
+    text(p, Pos2::new(inner.right() + 14.0, inner.bottom() + 4.0), egui::Align2::LEFT_TOP, conf.x_label, 11.0, pal.weak);
+    text(p, Pos2::new(rect.left() + 8.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, conf.y_label, 11.0, pal.weak);
     if !conf.title.is_empty() {
-        text_bold(p, Pos2::new(rect.left() + 64.0, rect.top() + 6.0), egui::Align2::LEFT_TOP, conf.title, 11.5, pal.fg);
+        text_bold(p, Pos2::new(inner.right(), rect.top() + 6.0), egui::Align2::RIGHT_TOP, conf.title, 11.5, pal.fg);
     }
     let clip = p.with_clip_rect(inner.expand(8.0));
     for s in series {

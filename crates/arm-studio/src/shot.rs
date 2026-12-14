@@ -268,154 +268,235 @@ pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
-/// `arm-studio --stereo-png OUT.png FILE [CUBE] [--coord LABEL]`: one headless render of the stereonet pane of a
-/// specimen, for other programs to import (the AMS Studio pop-out toggle). Returns the written path's bytes size.
-/// The file to render from: the one asked for when ARM can read it and holds the cube, otherwise a sibling in the same
-/// folder that does. The two programs keep their data in different formats (`.ams` records for AMS Studio, `.rs3` and
-/// `.jr6` runs for ARM Studio), so the specimen name is the link between them; this is what lets another program hand
-/// over "the file I have open plus a cube name" and get a picture back.
-fn arm_source(app: &mut App, file: &Path, cube: Option<&str>) -> Result<PathBuf, String> {
+/// Which ARM view a matched file/specimen represents for `--stereo-png`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StereoMatch {
+    Demag(PathBuf, String),
+    Aniso(PathBuf, String),
+}
+
+fn core_digits_from_stem(file: &Path) -> Option<String> {
+    file.file_stem()
+        .and_then(|x| x.to_str())
+        .and_then(|stem| stem.split(['_', '.', '-']).next())
+        .and_then(|tok| {
+            let cs: Vec<char> = tok.chars().collect();
+            let mut end = cs.len();
+            while end > 0 && !cs[end - 1].is_numeric() {
+                end -= 1;
+            }
+            if end == 0 {
+                return None;
+            }
+            let mut start = end;
+            while start > 0 && cs[start - 1].is_numeric() {
+                start -= 1;
+            }
+            Some(cs[start..end].iter().collect::<String>())
+        })
+        .and_then(|d| d.parse::<u32>().ok())
+        .map(|n| format!("{n:03}"))
+}
+
+fn is_arm_ext(p: &Path) -> bool {
+    matches!(p.extension().and_then(|x| x.to_str()), Some(e) if ["jr6", "jra", "rs3", "rsf"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn scan_arm_candidates(file: &Path) -> Vec<PathBuf> {
     let parent = file.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
-    let mut cands: Vec<PathBuf> = vec![file.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(&parent) {
-        let mut sib: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| matches!(p.extension().and_then(|x| x.to_str()), Some("jr6") | Some("jra") | Some("rs3") | Some("rsf")))
-            .collect();
-        sib.sort();
-        cands.extend(sib);
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if is_arm_ext(file) {
+        cands.push(file.to_path_buf());
     }
-    // and the ancestors of that folder, up to four levels: the AMS tree keeps its records in core_samples_AMS/<id>_AMS/
-    // while the ARM runs live under a sibling core_samples_ARM/..., so a sibling-only search never reaches them -
-    // this is why the user's Kaz folders always ended in the matching error (2026-12-13)
+    if let Ok(rd) = std::fs::read_dir(&parent) {
+        let mut sib: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_arm_ext(p)).collect();
+        sib.sort();
+        for p in sib {
+            if !cands.contains(&p) {
+                cands.push(p);
+            }
+        }
+    }
     let mut up = parent.as_path();
     for _ in 0..4 {
-        match up.parent() {
-            Some(p) if p != up => {
-                up = p;
-                let root = up.to_path_buf();
-                let mut found: Vec<PathBuf> = Vec::new();
-                let mut stack = vec![root.clone()];
-                let mut visited = 0;
-                while let Some(dir) = stack.pop() {
-                    visited += 1;
-                    if visited > 400 || found.len() > 120 {
-                        break;
-                    }
-                    let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-                    for e in rd.filter_map(|e| e.ok()) {
-                        let path = e.path();
-                        if path.is_dir() {
-                            stack.push(path);
-                        } else if matches!(path.extension().and_then(|x| x.to_str()), Some("jr6") | Some("jra") | Some("rs3") | Some("rsf")) {
-                            found.push(path);
-                        }
-                    }
-                }
-                found.sort();
-                for f in found {
-                    if cands.iter().any(|c| *c == f) {
-                        continue;
-                    }
-                    cands.push(f);
+        let Some(p) = up.parent().filter(|p| *p != up) else { break };
+        up = p;
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut stack = vec![up.to_path_buf()];
+        let mut visited = 0;
+        while let Some(dir) = stack.pop() {
+            visited += 1;
+            if visited > 400 || found.len() > 120 {
+                break;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if is_arm_ext(&path) {
+                    found.push(path);
                 }
             }
-            _ => break,
+        }
+        found.sort();
+        for f in found {
+            if !cands.contains(&f) {
+                cands.push(f);
+            }
         }
     }
-    let mut tried = 0;
-    let mut names: Vec<String> = Vec::new();
-    for c in &cands {
-        app.set_browser_dir(c.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf());
-        let Some(idx) = app.br_files.iter().position(|p| p == c) else { continue };
-        app.select_file(idx);
+    cands
+}
+
+/// Inspects a single file for specimen names (anisotropy names and demag names) without mutating App state.
+fn inspect_arm_file(p: &Path, sym: &arm_core::jr6::Symbols) -> (Vec<String>, Vec<String>) {
+    if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("rs3")) {
+        return match arm_core::rs3::read_file(p) {
+            Ok(sp) => (vec![], vec![sp.header.name]),
+            Err(_) => (vec![], vec![]),
+        };
+    }
+    let Ok(bytes) = std::fs::read(p) else { return (vec![], vec![]) };
+    let text = arm_core::rs3::decode_text(&bytes);
+    let Ok(rows) = arm_core::jr6::parse_rows(&text) else { return (vec![], vec![]) };
+    let an = arm_core::aniso::anisotropy_specimens(&rows);
+    let dm_rows: Vec<_> = rows.into_iter().filter(|r| !an.contains(&r.name)).collect();
+    let dm: Vec<String> = arm_core::jr6::make_specimens(&dm_rows, sym).into_iter().map(|s| s.header.name).collect();
+    (an, dm)
+}
+
+/// Picks the ARM file and specimen name for `--stereo-png OUT.png FILE [CUBE]`.
+fn arm_source(file: &Path, cube: Option<&str>, sym: &arm_core::jr6::Symbols) -> Result<StereoMatch, String> {
+    let cands = scan_arm_candidates(file);
+    let core = core_digits_from_stem(file);
+    let mut tried = 0usize;
+    let mut core_names: Vec<String> = Vec::new();
+    let mut other_names: Vec<String> = Vec::new();
+    let mut parsed: Vec<(PathBuf, Vec<String>, Vec<String>)> = Vec::new();
+    for c in cands {
+        let (an, dm) = inspect_arm_file(&c, sym);
         tried += 1;
-        if app.pv_specs.is_empty() {
+        if an.is_empty() && dm.is_empty() {
             continue;
         }
-        names.extend(app.pv_specs.iter().map(|sp| sp.header.name.clone()));
-        match cube {
-            Some(k) if app.pv_specs.iter().any(|sp| sp.header.name == k) => return Ok(c.clone()),
-            _ => {}
+        let is_core = core.as_deref().map_or(false, |cd| c.to_string_lossy().contains(cd));
+        let dst = if is_core { &mut core_names } else { &mut other_names };
+        for n in an.iter().chain(dm.iter()) {
+            if !dst.contains(n) {
+                dst.push(n.clone());
+            }
         }
-    }
-    // second pass for trees that name specimens "<core>_<cube>" (002_A23) while the asking program calls them by the
-    // cube alone: retry as <core>_<cube>, the core being the digit run in the asking file's own stem (ER26PB012_use -> 012)
-    if let Some(k) = cube {
-        let digits = file
-            .file_stem()
-            .and_then(|x| x.to_str())
-            .and_then(|stem| stem.split(['_', '.', '-']).next())
-            .and_then(|tok| {
-                // the last digit run of the first token: ER26PB012_use -> 012, demo_AMS -> nothing
-                let cs: Vec<char> = tok.chars().collect();
-                let mut end = cs.len();
-                while end > 0 && !cs[end - 1].is_numeric() {
-                    end -= 1;
+        match cube {
+            None => {
+                if let Some(n) = an.first() {
+                    return Ok(StereoMatch::Aniso(c, n.clone()));
                 }
-                if end == 0 {
-                    return None;
+                if let Some(n) = dm.first() {
+                    return Ok(StereoMatch::Demag(c, n.clone()));
                 }
-                let mut start = end;
-                while start > 0 && cs[start - 1].is_numeric() {
-                    start -= 1;
+            }
+            Some(k) => {
+                if an.iter().any(|n| n == k) {
+                    return Ok(StereoMatch::Aniso(c, k.to_string()));
                 }
-                Some(cs[start..end].iter().collect::<String>())
-            })
-            .and_then(|d| d.parse::<u32>().ok())
-            .map(|n| format!("{n:03}"));
-        if let Some(core) = digits {
-            let want = format!("{core}_{k}");
-            for c in &cands {
-                app.set_browser_dir(c.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf());
-                let Some(idx) = app.br_files.iter().position(|p| p == c) else { continue };
-                app.select_file(idx);
-                if app.pv_specs.iter().any(|sp| sp.header.name == want) {
-                    return Ok(c.clone());
+                if dm.iter().any(|n| n == k) {
+                    return Ok(StereoMatch::Demag(c, k.to_string()));
                 }
             }
         }
+        parsed.push((c, an, dm));
     }
-    // the tail after ARMNAMES: is for machines - AMS Studio turns it into clickable chips so a cube without its own
-    // run still leads to the runs that do exist (B20, B28, ...) instead of a dead end of text
-    let mut uniq: Vec<String> = Vec::new();
-    for n in &names {
-        if !uniq.contains(n) {
-            uniq.push(n.clone());
+    if let (Some(k), Some(cd)) = (cube, &core) {
+        let want = format!("{cd}_{k}");
+        for (c, an, dm) in &parsed {
+            if an.iter().any(|n| n == &want) {
+                return Ok(StereoMatch::Aniso(c.clone(), want));
+            }
+            if dm.iter().any(|n| n == &want) {
+                return Ok(StereoMatch::Demag(c.clone(), want));
+            }
+        }
+    }
+    let mut uniq = core_names;
+    for n in other_names {
+        if !uniq.contains(&n) {
+            uniq.push(n);
         }
     }
     Err(format!(
-        "no file in {} holds a specimen{} ({} read, names seen: {})\n|ARMNAMES:{}",
-        parent.display(),
-        cube.map_or(String::new(), |c| format!(" named {c}")),
+        "no ARM run found for {} ({} files checked)\n|ARMNAMES:{}",
+        cube.unwrap_or("file"),
         tried,
-        if uniq.is_empty() { "none".to_string() } else { uniq.join(", ") },
         uniq.join(",")
     ))
 }
 
-pub fn render_stereo_png(out: &Path, file: &Path, cube: Option<&str>, coord: Option<arm_core::orient::Coord>) -> Result<(), String> {
-    let mut app = App::create(crate::prefs::Prefs::default());
-    let src = arm_source(&mut app, file, cube)?;
-    if let Some(c) = cube {
-        if let Some(k) = app.pv_specs.iter().position(|sp| sp.header.name == c) {
-            app.pv_cur = k;
-        } else {
-            return Err(format!("{} has no specimen named {c}", src.display()));
+pub fn render_stereo_png(out: &Path, file: &Path, cube: Option<&str>, coord: Option<arm_core::orient::Coord>, dark: Option<bool>, bare: bool) -> Result<(), String> {
+    let mut prefs = crate::prefs::Prefs::load();
+    if let Some(d) = dark {
+        prefs.dark = d;
+    }
+    let matched = arm_source(file, cube, &prefs.sym)?;
+    let mut app = App::create(prefs.clone());
+    let is_aniso = match &matched {
+        StereoMatch::Aniso(src, name) => {
+            app.aniso.load(vec![src.clone()], &prefs);
+            // Prefer the asking AMS file if none was auto-found (e.g. when AMS Studio asks with its own .ams file)
+            if app.aniso.file_ams.first().copied().flatten().is_none() && file.extension().map_or(false, |e| e.eq_ignore_ascii_case("ams")) {
+                app.aniso.load_ams(file.to_path_buf());
+            }
+            let Some(k) = app.aniso.tensors.iter().position(|t| t.name == *name) else {
+                return Err(format!("{} has no anisotropy tensor named {name}", src.display()));
+            };
+            app.aniso.cur = k;
+            app.aniso.all = false;
+            app.aniso.geo = matches!(coord, Some(arm_core::orient::Coord::Geo | arm_core::orient::Coord::Tilt | arm_core::orient::Coord::Full));
+            true
         }
-    }
-    if let Some(c) = coord {
-        app.coord = c;
-        app.zoom = None;
-    }
+        StereoMatch::Demag(src, name) => {
+            app.open_paths(vec![src.clone()]);
+            let Some(k) = app.pv_specs.iter().position(|sp| sp.header.name == *name) else {
+                return Err(format!("{} has no specimen named {name}", src.display()));
+            };
+            app.pv_cur = k;
+            if let Some(c) = coord {
+                app.coord = c;
+                app.zoom = None;
+            }
+            false
+        }
+    };
     app.wgpu_rs = Some(headless_render_state()?);
-    let (w, h, rgba) = render(&mut app, PlotTag::Stereo, Vec2::new(1100.0, 830.0), 96.0)?;
+    let size = if bare { Vec2::new(640.0, 640.0) } else { Vec2::new(1100.0, 830.0) };
+    let (w, h, rgba) = render_scene(&mut app, size, 96.0, |app, ui, area| {
+        if is_aniso {
+            let pal = app.pal();
+            let inner = if bare { area } else { app.card(ui, PlotTag::Stereo, area) };
+            crate::aniso_ui::draw_net_headless(&app.aniso, ui, inner, &app.prefs, &pal);
+        } else if bare {
+            if let Some(sp) = app.cur_spec().cloned() {
+                let c = app.eff_coord(&sp);
+                app.net_plot(ui, area, &sp, c, true, false, 0);
+            }
+        } else {
+            let inner = app.card(ui, PlotTag::Stereo, area);
+            app.draw_mark(ui, PlotTag::Stereo, inner);
+        }
+    })?;
     let bytes = png_bytes(w, h, &rgba, 96.0)?;
     std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(())
 }
 
 pub fn render(app: &mut App, tag: PlotTag, size: Vec2, dpi: f32) -> Result<(u32, u32, Vec<u8>), String> {
+    render_scene(app, size, dpi, |app, ui, area| {
+        let inner = app.card(ui, tag, area);
+        app.draw_mark(ui, tag, inner);
+    })
+}
+
+fn render_scene(app: &mut App, size: Vec2, dpi: f32, mut draw: impl FnMut(&mut App, &mut egui::Ui, Rect)) -> Result<(u32, u32, Vec<u8>), String> {
     let rs = app.wgpu_rs.clone().ok_or("this computer draws without wgpu, so the dpi cannot be raised")?;
     let scale = dpi / REF_DPI;
     let (w, h) = pixel_size(size, dpi);
@@ -438,10 +519,7 @@ pub fn render(app: &mut App, tag: PlotTag, size: Vec2, dpi: f32) -> Result<(u32,
     let mut last = None;
     // two passes: the first one lays the text out, the second one is what is drawn
     for _ in 0..2 {
-        let mut out = ctx2.run_ui(input.clone(), |ui| {
-            let inner = app.card(ui, tag, area);
-            app.draw_mark(ui, tag, inner);
-        });
+        let mut out = ctx2.run_ui(input.clone(), |ui| draw(app, ui, area));
         let mut dl = std::mem::take(&mut out.textures_delta);
         for (id, ds) in dl.set.drain() {
             sets.extend(ds.into_iter().map(|x| (id, x)));
@@ -582,5 +660,33 @@ mod tests {
     #[test]
     fn crc_matches_the_known_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn arm_source_matches_aniso_demag_core_prefix_and_reports_names() {
+        let dir = std::env::temp_dir().join(format!("arm_shot_test_{}", std::process::id()));
+        let ams_dir = dir.join("core_samples_AMS").join("012_AMS");
+        let arm_dir = dir.join("core_samples_ARM").join("012_ARM");
+        std::fs::create_dir_all(&ams_dir).unwrap();
+        std::fs::create_dir_all(&arm_dir).unwrap();
+        let ex_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let ams_file = ams_dir.join("ER26PB012_use.ams");
+        std::fs::copy(ex_dir.join("demo_AMS.ams"), &ams_file).unwrap();
+        std::fs::copy(ex_dir.join("demo_AIRM.jr6"), arm_dir.join("demo_AIRM.jr6")).unwrap();
+        std::fs::copy(ex_dir.join("demo_TH.jr6"), arm_dir.join("demo_TH.jr6")).unwrap();
+        // Prefixed specimen name in an extra file: 012_X99
+        let th_text = std::fs::read_to_string(ex_dir.join("demo_TH.jr6")).unwrap();
+        let prefixed = th_text.replace("DEMO1B", "012_X99");
+        std::fs::write(arm_dir.join("prefixed.jr6"), prefixed).unwrap();
+
+        let sym = arm_core::jr6::Symbols::default();
+        assert!(matches!(arm_source(&ams_file, Some("DEMO1C"), &sym), Ok(StereoMatch::Aniso(_, ref n)) if n == "DEMO1C"));
+        assert!(matches!(arm_source(&ams_file, Some("DEMO2B"), &sym), Ok(StereoMatch::Demag(_, ref n)) if n == "DEMO2B"));
+        assert!(matches!(arm_source(&ams_file, Some("X99"), &sym), Ok(StereoMatch::Demag(_, ref n)) if n == "012_X99"));
+        let err = arm_source(&ams_file, Some("MISSING"), &sym).unwrap_err();
+        assert!(err.contains("\n|ARMNAMES:"), "err={err}");
+        assert!(err.contains("DEMO1C") && err.contains("DEMO2B"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

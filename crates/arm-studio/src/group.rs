@@ -340,6 +340,8 @@ pub fn page(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
         }
     }
     let res = g.results(prefs);
+    // Put results at the bottom BEFORE grp_states and grp_right so the 3 cards span the full Group Statistics width.
+    egui::Panel::bottom("grp_results").resizable(false).show(ui, |ui| results_frames(g, ui, prefs, &res));
     egui::Panel::left("grp_states").resizable(true).default_size(170.0).min_size(130.0).show(ui, |ui| {
         ui.label(RichText::new("States").strong());
         if g.items.is_empty() {
@@ -386,9 +388,51 @@ pub fn page(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
         if hdr.clicked() {
             g.sel = vec![false; g.items.len()];
         }
-        let h = ui.available_height() - 74.0;
+        egui::Panel::bottom("grp_right_actions").frame(egui::Frame::NONE).show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let e1 = res.om.as_ref().map(|o| o.v[0]);
+                let pol = |want_normal: bool, g: &mut Group| {
+                    if let Some(e1) = e1 {
+                        let c = g.coord().index();
+                        g.sel = vec![false; g.items.len()];
+                        for &i in &res.shown {
+                            if let Some(d) = g.items[i].dirs[c] {
+                                if !g.items[i].gc && stats::is_normal(d, e1) == want_normal {
+                                    g.sel[i] = true;
+                                }
+                            }
+                        }
+                    }
+                };
+                if ui.add_enabled(e1.is_some(), egui::Button::new("Normal")).on_hover_text("Select the directions less than 90° from the first eigenvector").clicked() {
+                    pol(true, g);
+                }
+                if ui.add_enabled(e1.is_some(), egui::Button::new("Reversed")).on_hover_text("Select the directions more than 90° from the first eigenvector").clicked() {
+                    pol(false, g);
+                }
+                if ui.button("Invert").clicked() {
+                    for &i in &res.shown {
+                        g.sel[i] = !g.sel[i];
+                    }
+                }
+                let n_sel = res.shown.iter().filter(|&&i| g.sel[i]).count();
+                if ui.add_enabled(n_sel > 0, egui::Button::new(format!("Disregard record(s) (n={n_sel})"))).on_hover_text("Leaves the selected records out of the statistics; the files are not changed").clicked() {
+                    for i in 0..g.items.len() {
+                        if g.sel[i] {
+                            g.disregarded[i] = true;
+                            g.sel[i] = false;
+                        }
+                    }
+                }
+                let n_dis = g.disregarded.iter().filter(|x| **x).count();
+                if ui.add_enabled(n_dis > 0, egui::Button::new(format!("Restore (n={n_dis})"))).clicked() {
+                    g.disregarded = vec![false; g.items.len()];
+                }
+            });
+        });
         let mut clicked = None;
-        egui::ScrollArea::vertical().id_salt("grp_recs").max_height(h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("grp_recs").auto_shrink([false, false]).show(ui, |ui| {
             for (k, &i) in res.shown.iter().enumerate() {
                 let it = &g.items[i];
                 let (d, inc) = to_di(res.dirs[k]);
@@ -404,48 +448,7 @@ pub fn page(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, pal: &Pal) -> Option<
         if let Some((i, m)) = clicked {
             g.click(i, m);
         }
-        ui.horizontal_wrapped(|ui| {
-            let e1 = res.om.as_ref().map(|o| o.v[0]);
-            let pol = |want_normal: bool, g: &mut Group| {
-                if let Some(e1) = e1 {
-                    let c = g.coord().index();
-                    g.sel = vec![false; g.items.len()];
-                    for &i in &res.shown {
-                        if let Some(d) = g.items[i].dirs[c] {
-                            if !g.items[i].gc && stats::is_normal(d, e1) == want_normal {
-                                g.sel[i] = true;
-                            }
-                        }
-                    }
-                }
-            };
-            if ui.add_enabled(e1.is_some(), egui::Button::new("Normal")).on_hover_text("Select the directions less than 90° from the first eigenvector").clicked() {
-                pol(true, g);
-            }
-            if ui.add_enabled(e1.is_some(), egui::Button::new("Reversed")).on_hover_text("Select the directions more than 90° from the first eigenvector").clicked() {
-                pol(false, g);
-            }
-            if ui.button("Invert").clicked() {
-                for &i in &res.shown {
-                    g.sel[i] = !g.sel[i];
-                }
-            }
-            let n_sel = res.shown.iter().filter(|&&i| g.sel[i]).count();
-            if ui.add_enabled(n_sel > 0, egui::Button::new(format!("Disregard record(s) (n={n_sel})"))).on_hover_text("Leaves the selected records out of the statistics; the files are not changed").clicked() {
-                for i in 0..g.items.len() {
-                    if g.sel[i] {
-                        g.disregarded[i] = true;
-                        g.sel[i] = false;
-                    }
-                }
-            }
-            let n_dis = g.disregarded.iter().filter(|x| **x).count();
-            if ui.add_enabled(n_dis > 0, egui::Button::new(format!("Restore (n={n_dis})"))).clicked() {
-                g.disregarded = vec![false; g.items.len()];
-            }
-        });
     });
-    egui::Panel::bottom("grp_results").resizable(false).show(ui, |ui| results_frames(g, ui, prefs, &res));
     let mut out = None;
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(4.0).fill(ui.visuals().panel_fill)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
@@ -539,113 +542,128 @@ fn group_net(g: &mut Group, ui: &mut Ui, rect: Rect, prefs: &Prefs, pal: &Pal, r
     }
 }
 
-fn results_frames(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, res: &Results) {
-    ui.add_space(4.0);
-    ui.columns(3, |cols| {
-        // Mean direction
-        egui::Frame::group(cols[0].style()).show(&mut cols[0], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Mean direction").strong());
-            match res.fisher {
-                Some(f) => {
+fn draw_mean_card(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, res: &Results) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new("Mean direction").strong());
+        match res.fisher {
+            Some(f) => {
+                let (d, i) = to_di(f.dir);
+                let k = if f.k.is_finite() { format!("{:.1}", f.k) } else { "Inf".into() };
+                let a = if f.a95.is_finite() { format!("{:.1}°", f.a95) } else { "N/A".into() };
+                ui.monospace(format!("N={}  Dec={d:.1}°  Inc={i:.1}°\nR={:.3}  k={k}  a95={a}", f.n, f.r));
+            }
+            None => {
+                ui.monospace("N=0\n");
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Site");
+            ui.add(egui::TextEdit::singleline(&mut g.name_mean.0).desired_width(64.0));
+            ui.label("State");
+            ui.add(egui::TextEdit::singleline(&mut g.name_mean.1).desired_width(54.0));
+            if ui.add_enabled(res.fisher.is_some(), egui::Button::new("Save")).on_hover_text("Appends the mean to a Fisher statistics file (.rsf)").clicked() {
+                if let Some(f) = res.fisher {
                     let (d, i) = to_di(f.dir);
-                    let k = if f.k.is_finite() { format!("{:.1}", f.k) } else { "Inf".into() };
-                    let a = if f.a95.is_finite() { format!("{:.1}°", f.a95) } else { "N/A".into() };
-                    ui.monospace(format!("N={}  Dec={d:.1}°  Inc={i:.1}°\nR={:.3}  k={k}  a95={a}", f.n, f.r));
-                }
-                None => {
-                    ui.monospace("N=0\n");
+                    let row = RsfRow { site: g.name_mean.0.clone(), state: g.name_mean.1.clone(), coord: g.coord().label().into(), dec: d, inc: i, n: f.n, r: f.r, k: f.k, a95: f.a95, kind: "Mean".into() };
+                    save_rsf(g, prefs, &row);
                 }
             }
-            ui.horizontal(|ui| {
-                ui.label("Site");
-                ui.add(egui::TextEdit::singleline(&mut g.name_mean.0).desired_width(70.0));
-                ui.label("State");
-                ui.add(egui::TextEdit::singleline(&mut g.name_mean.1).desired_width(60.0));
-                if ui.add_enabled(res.fisher.is_some(), egui::Button::new("Save")).on_hover_text("Appends the mean to a Fisher statistics file (.rsf)").clicked() {
-                    if let Some(f) = res.fisher {
-                        let (d, i) = to_di(f.dir);
-                        let row = RsfRow { site: g.name_mean.0.clone(), state: g.name_mean.1.clone(), coord: g.coord().label().into(), dec: d, inc: i, n: f.n, r: f.r, k: f.k, a95: f.a95, kind: "Mean".into() };
-                        save_rsf(g, prefs, &row);
-                    }
-                }
-            });
         });
-        // Orientation matrix
-        egui::Frame::group(cols[1].style()).show(&mut cols[1], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Orientation matrix").strong());
-                info_icon(ui, "Eigenvalues and eigenvectors of the orientation matrix of the displayed directions (of the great-circle poles when only great circles are displayed). The third eigenvector of the poles estimates the intersection of the great circles.");
-            });
-            match &res.om {
-                Some(o) => {
-                    let mut t = String::new();
-                    for k in 0..3 {
-                        let (d, i) = to_di(o.v[k]);
-                        t += &format!("E{}={:.3}  {d:5.1}° / {i:5.1}°\n", k + 1, o.e[k]);
-                    }
-                    if let Some(m) = res.gc_mad {
-                        t += &format!("GC intersection MAD={m:.1}°");
-                    }
-                    ui.monospace(t.trim_end());
-                }
-                None => {
-                    ui.monospace("\n\n");
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.label("Site");
-                ui.add(egui::TextEdit::singleline(&mut g.name_om.0).desired_width(70.0));
-                ui.label("State");
-                ui.add(egui::TextEdit::singleline(&mut g.name_om.1).desired_width(60.0));
-                if ui.add_enabled(res.om.is_some(), egui::Button::new("Save")).on_hover_text("Appends the 3rd eigenvector to a Fisher statistics file (.rsf)").clicked() {
-                    if let Some(o) = &res.om {
-                        let (d, i) = to_di(o.v[2]);
-                        let row = RsfRow { site: g.name_om.0.clone(), state: g.name_om.1.clone(), coord: g.coord().label().into(), dec: d, inc: i, n: o.n, r: o.e[2], k: f64::INFINITY, a95: res.gc_mad.unwrap_or(f64::NAN), kind: "GC".into() };
-                        save_rsf(g, prefs, &row);
-                    }
-                }
-            });
+    });
+}
+
+fn draw_om_card(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, res: &Results) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Orientation matrix").strong());
+            info_icon(ui, "Eigenvalues and eigenvectors of the orientation matrix of the displayed directions (of the great-circle poles when only great circles are displayed). The third eigenvector of the poles estimates the intersection of the great circles.");
         });
-        // VGP
-        egui::Frame::group(cols[2].style()).show(&mut cols[2], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Virtual geomagnetic pole").strong());
-                info_icon(ui, "Site latitude: -90 (south pole) to +90 (north pole); longitude east of Greenwich positive. The site is kept as the default.");
-            });
-            ui.horizontal(|ui| {
-                ui.label("Site Lat");
-                ui.add(egui::DragValue::new(&mut prefs.site_lat).range(-90.0..=90.0).speed(0.1).max_decimals(2));
-                ui.label("Site Lon");
-                ui.add(egui::DragValue::new(&mut prefs.site_lon).range(-180.0..=360.0).speed(0.1).max_decimals(2));
-            });
-            match res.vgp {
-                Some(v) => {
-                    let asd = res.asd.map(|a| format!("{a:.1}°")).unwrap_or("N/A".into());
-                    ui.monospace(format!("Pole Lat={:.1}°  Pole Lon={:.1}°  PaleoLat={:.1}°\ndp={:.1}°  dm={:.1}°  ASD={asd}", v.pole_lat, v.pole_lon, v.paleolat, v.dp, v.dm));
+        match &res.om {
+            Some(o) => {
+                let mut t = String::new();
+                for k in 0..3 {
+                    let (d, i) = to_di(o.v[k]);
+                    t += &format!("E{}={:.3}  {d:5.1}° / {i:5.1}°\n", k + 1, o.e[k]);
                 }
-                None => {
-                    ui.monospace("\n");
+                if let Some(m) = res.gc_mad {
+                    t += &format!("GC intersection MAD={m:.1}°");
+                }
+                ui.monospace(t.trim_end());
+            }
+            None => {
+                ui.monospace("\n\n");
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Site");
+            ui.add(egui::TextEdit::singleline(&mut g.name_om.0).desired_width(64.0));
+            ui.label("State");
+            ui.add(egui::TextEdit::singleline(&mut g.name_om.1).desired_width(54.0));
+            if ui.add_enabled(res.om.is_some(), egui::Button::new("Save")).on_hover_text("Appends the 3rd eigenvector to a Fisher statistics file (.rsf)").clicked() {
+                if let Some(o) = &res.om {
+                    let (d, i) = to_di(o.v[2]);
+                    let row = RsfRow { site: g.name_om.0.clone(), state: g.name_om.1.clone(), coord: g.coord().label().into(), dec: d, inc: i, n: o.n, r: o.e[2], k: f64::INFINITY, a95: res.gc_mad.unwrap_or(f64::NAN), kind: "GC".into() };
+                    save_rsf(g, prefs, &row);
                 }
             }
-            ui.horizontal(|ui| {
-                ui.label("Site");
-                ui.add(egui::TextEdit::singleline(&mut g.name_vgp).desired_width(90.0));
-                if ui.add_enabled(res.vgp.is_some(), egui::Button::new("Save")).on_hover_text("Appends the VGP to a text file").clicked() {
-                    if let (Some(v), Some(f)) = (res.vgp, res.fisher) {
-                        if let Some(p) = g.save_target(prefs, "Append VGP to", ("VGP list (*.txt)", &["txt"]), "vgp.txt") {
-                            match g.guard(&p).and_then(|_| io_extra::append_line(&p, io_extra::VGP_HEADER, &io_extra::vgp_line(&g.name_vgp, &v, f.a95, res.asd)).map_err(|e| e.to_string())) {
-                                Ok(()) => {}
-                                Err(e) => g.msg = Some(format!("{}: {e}", p.display())),
-                            }
+        });
+    });
+}
+
+fn draw_vgp_card(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, res: &Results) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Virtual geomagnetic pole").strong());
+            info_icon(ui, "Site latitude: -90 (south pole) to +90 (north pole); longitude east of Greenwich positive. The site is kept as the default.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Site Lat");
+            ui.add(egui::DragValue::new(&mut prefs.site_lat).range(-90.0..=90.0).speed(0.1).max_decimals(2));
+            ui.label("Site Lon");
+            ui.add(egui::DragValue::new(&mut prefs.site_lon).range(-180.0..=360.0).speed(0.1).max_decimals(2));
+        });
+        match res.vgp {
+            Some(v) => {
+                let asd = res.asd.map(|a| format!("{a:.1}°")).unwrap_or("N/A".into());
+                ui.monospace(format!("Pole Lat={:.1}°  Pole Lon={:.1}°  PaleoLat={:.1}°\ndp={:.1}°  dm={:.1}°  ASD={asd}", v.pole_lat, v.pole_lon, v.paleolat, v.dp, v.dm));
+            }
+            None => {
+                ui.monospace("\n");
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Site");
+            ui.add(egui::TextEdit::singleline(&mut g.name_vgp).desired_width(80.0));
+            if ui.add_enabled(res.vgp.is_some(), egui::Button::new("Save")).on_hover_text("Appends the VGP to a text file").clicked() {
+                if let (Some(v), Some(f)) = (res.vgp, res.fisher) {
+                    if let Some(p) = g.save_target(prefs, "Append VGP to", ("VGP list (*.txt)", &["txt"]), "vgp.txt") {
+                        match g.guard(&p).and_then(|_| io_extra::append_line(&p, io_extra::VGP_HEADER, &io_extra::vgp_line(&g.name_vgp, &v, f.a95, res.asd)).map_err(|e| e.to_string())) {
+                            Ok(()) => {}
+                            Err(e) => g.msg = Some(format!("{}: {e}", p.display())),
                         }
                     }
                 }
-            });
+            }
         });
     });
+}
+
+fn results_frames(g: &mut Group, ui: &mut Ui, prefs: &mut Prefs, res: &Results) {
+    ui.add_space(4.0);
+    if ui.available_width() >= 820.0 {
+        ui.columns(3, |cols| {
+            draw_mean_card(g, &mut cols[0], prefs, res);
+            draw_om_card(g, &mut cols[1], prefs, res);
+            draw_vgp_card(g, &mut cols[2], prefs, res);
+        });
+    } else {
+        draw_mean_card(g, ui, prefs, res);
+        draw_om_card(g, ui, prefs, res);
+        draw_vgp_card(g, ui, prefs, res);
+    }
     ui.add_space(2.0);
 }
 

@@ -343,7 +343,7 @@ fn count_cubes(p: &Path) -> usize {
     if is_rs3(p) {
         return 1;
     }
-    match std::fs::read_to_string(p).ok().and_then(|t| arm_core::jr6::parse_rows(&t).ok()) {
+    match std::fs::read(p).ok().map(|b| arm_core::rs3::decode_text(&b)).and_then(|t| arm_core::jr6::parse_rows(&t).ok()) {
         Some(rows) => arm_core::jr6::make_specimens(&rows, &arm_core::jr6::Symbols::default()).len(),
         None => 0,
     }
@@ -623,10 +623,6 @@ impl App {
         self.pv_specs.get_mut(self.pv_cur)
     }
 
-    pub fn pal_saved(&self) -> Color32 {
-        self.pal().saved
-    }
-
     /// The coordinate system shown: the chosen one, or the best one available.
     pub fn eff_coord(&self, sp: &Specimen) -> Coord {
         if sp.header.orient.available(self.coord) {
@@ -873,12 +869,15 @@ impl App {
         let parsed: Result<Vec<Specimen>, String> = if is_rs3(&p) {
             arm_core::rs3::read_file(&p).map(|s| vec![s]).map_err(|e| e.to_string())
         } else {
-            match std::fs::read_to_string(&p) {
+            match std::fs::read(&p) {
                 Err(e) => Err(e.to_string()),
-                Ok(text) => match arm_core::jr6::parse_rows(&text) {
-                    Err(e) => Err(e),
-                    Ok(rows) => Ok(arm_core::jr6::make_specimens(&rows, &self.prefs.sym)),
-                },
+                Ok(bytes) => {
+                    let text = arm_core::rs3::decode_text(&bytes);
+                    match arm_core::jr6::parse_rows(&text) {
+                        Err(e) => Err(e),
+                        Ok(rows) => Ok(arm_core::jr6::make_specimens(&rows, &self.prefs.sym)),
+                    }
+                }
             }
         };
         match parsed {
@@ -1395,12 +1394,10 @@ impl App {
         });
     }
 
-    /// The page tabs as their own card-style strip under the menu bar (they used to be small buttons squeezed in
-    /// beside the menus); the labels say what each page is.
+    /// The page tabs as their own strip under the menu bar, with any active notice pill at the right end so it never
+    /// overlaps plot card headers or `(i)` icons.
     fn page_tab_strip(&mut self, ui: &mut Ui) {
-        let frame = egui::Frame::group(ui.style()).fill(ui.visuals().panel_fill).inner_margin(4.0);
-        frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
+        ui.horizontal(|ui| {
             for &(m, l) in crate::app::MODE_TABS {
                 if m == Mode::Preview && self.pv_specs.is_empty() {
                     continue;
@@ -1412,7 +1409,24 @@ impl App {
                     self.specimen_changed();
                 }
             }
-            });
+            if let Some(n) = self.notice.clone() {
+                let col = notice_color(n.kind);
+                let first = n.msg.lines().next().unwrap_or("").to_string();
+                let mut clear = false;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("\u{2715}").on_hover_text("Hide the notice").clicked() {
+                        clear = true;
+                    }
+                    let frame = egui::Frame::group(ui.style()).stroke(Stroke::new(1.2, col)).inner_margin(Vec2::new(6.0, 2.0));
+                    frame.show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(first).color(col).small()).truncate())
+                            .on_hover_text(&n.msg);
+                    });
+                });
+                if clear {
+                    self.notice = None;
+                }
+            }
         });
     }
 
@@ -1427,63 +1441,59 @@ impl App {
         };
         let o = &sp.header.orient;
         let pair = |p: Option<(f64, f64)>| p.map(|(a, b)| format!("{}/{}", trim_num(a), trim_num(b))).unwrap_or_default();
-        ui.horizontal(|ui| {
-            let sepa = |ui: &mut Ui| {
-                ui.separator();
-            };
-            ui.label(format!("Name: {}", sp.header.name));
-            sepa(ui);
-            ui.label(sp.demag.label());
-            sepa(ui);
-            ui.label(format!("Records: {} ({}+{})", sp.records.len(), sp.n_demag(), sp.n_analyses()));
-            sepa(ui);
-            ui.label(format!("Specimen orientation: {}", pair(o.spec)));
-            sepa(ui);
-            ui.label(format!("Bedding: {}", pair(o.bedding)));
-            sepa(ui);
-            ui.label(format!("Fold axis: {}", pair(o.fold)));
-            sepa(ui);
-            let p = o.params.p;
-            ui.label(format!("Orientation parameters: {} {} {} {}", p[0], p[1], p[2], p[3]));
-            if let Some(n) = self.notice.as_ref() {
+        egui::ScrollArea::horizontal().id_salt("infobar_scroll").auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let sepa = |ui: &mut Ui| {
+                    ui.separator();
+                };
+                ui.label(format!("Name: {}", sp.header.name));
                 sepa(ui);
-                let first = n.msg.lines().next().unwrap_or("").to_string();
-                let s = if first.chars().count() > 90 { format!("{}\u{2026}", first.chars().take(90).collect::<String>()) } else { first };
-                ui.label(RichText::new(s).color(notice_color(n.kind)).small());
-            }
+                ui.label(sp.demag.label());
+                sepa(ui);
+                ui.label(format!("Records: {} ({}+{})", sp.records.len(), sp.n_demag(), sp.n_analyses()));
+                sepa(ui);
+                ui.label(format!("Specimen orientation: {}", pair(o.spec)));
+                sepa(ui);
+                ui.label(format!("Bedding: {}", pair(o.bedding)));
+                sepa(ui);
+                ui.label(format!("Fold axis: {}", pair(o.fold)));
+                sepa(ui);
+                let p = o.params.p;
+                ui.label(format!("Orientation parameters: {} {} {} {}", p[0], p[1], p[2], p[3]));
+            });
         });
     }
 
     /// The bottom chip row of the data pages: coordinates as chips, the current cube's facts, the selection count and
-    /// the two import buttons that used to sit at the foot of the right column.
+    /// the two import buttons aligned on the right.
     fn chip_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-        let avail: Vec<bool> = match self.cur_spec() {
-            Some(sp) => Coord::ALL.iter().map(|&c| sp.header.orient.available(c)).collect(),
-            None => vec![true, false, false, false],
-        };
-        let eff = self.cur_spec().map(|s| self.eff_coord(s)).unwrap_or(self.coord);
-        for (k, c) in Coord::ALL.iter().enumerate() {
-            let r = ui.add_enabled(avail[k], egui::Button::selectable(eff == *c, c.label())).on_hover_text(c.long());
-            if r.clicked() {
-                self.coord = *c;
-                self.zoom = None;
+            let avail: Vec<bool> = match self.cur_spec() {
+                Some(sp) => Coord::ALL.iter().map(|&c| sp.header.orient.available(c)).collect(),
+                None => vec![true, false, false, false],
+            };
+            let eff = self.cur_spec().map(|s| self.eff_coord(s)).unwrap_or(self.coord);
+            for (k, c) in Coord::ALL.iter().enumerate() {
+                let r = ui.add_enabled(avail[k], egui::Button::selectable(eff == *c, c.label())).on_hover_text(c.long());
+                if r.clicked() {
+                    self.coord = *c;
+                    self.zoom = None;
+                }
             }
-        }
-        ui.separator();
-        let facts = match self.cur_spec() {
-            Some(sp) => format!("{}  (n={} records, n={} selected)", sp.header.name, sp.records.len(), self.sel_cubes.len()),
-            None => "no specimen open".to_string(),
-        };
-        ui.label(RichText::new(facts).weak().monospace());
-        let w = ui.available_width();
-        ui.allocate_space(Vec2::new(w.max(0.0), 0.0));
-        if ui.small_button("Import geological data").on_hover_text("Read the _geo dependancy JSON of this folder").clicked() {
-            self.import_ged_all();
-        }
-        if ui.small_button("Import susceptibility").on_hover_text("Add a susceptibility column from an imported file").clicked() {
-            self.import_susceptibility(true);
-        }
+            ui.separator();
+            let facts = match self.cur_spec() {
+                Some(sp) => format!("{}  (n={} records, n={} selected)", sp.header.name, sp.records.len(), self.sel_cubes.len()),
+                None => "no specimen open".to_string(),
+            };
+            ui.label(RichText::new(facts).weak().monospace());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Import susceptibility").on_hover_text("Add a susceptibility column from an imported file").clicked() {
+                    self.import_susceptibility(true);
+                }
+                if ui.small_button("Import geological data").on_hover_text("Read the _geo dependancy JSON of this folder").clicked() {
+                    self.import_ged_all();
+                }
+            });
         });
     }
 
@@ -1759,7 +1769,7 @@ impl App {
         }
     }
 
-    /// The notice card at the top right: it fades by itself after eight seconds and a click on its cross hides it.
+    /// Tracks the 8-second auto-expiry of `self.notice` (drawn inline in `page_tab_strip` so it never covers plots).
     fn notice_card(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time as f64);
         if let Some(n) = self.notice.as_mut() {
@@ -1767,29 +1777,7 @@ impl App {
                 n.t0 = now;
             } else if now - n.t0 > 8.0 {
                 self.notice = None;
-                return;
             }
-        }
-        let Some(Notice { msg, kind, .. }) = self.notice.clone() else { return };
-        let col = notice_color(kind);
-        let mut gone = false;
-        egui::Area::new(egui::Id::unique("arm_notice_card"))
-            .anchor(Align2::RIGHT_TOP, Vec2::new(-10.0, 34.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let frame = egui::Frame::group(ui.style()).fill(ui.visuals().panel_fill).stroke(Stroke::new(1.4, col)).inner_margin(8.0);
-                frame.show(ui, |ui| {
-                    ui.set_max_width(430.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&msg).color(col));
-                        if ui.small_button("\u{2715}").on_hover_text("Hide the notice").clicked() {
-                            gone = true;
-                        }
-                    });
-                });
-            });
-        if gone {
-            self.notice = None;
         }
     }
 
@@ -1903,7 +1891,7 @@ impl App {
 
     /// Spherical projection of the demagnetization path with analyses on top. The window also takes the pointer:
     /// a drag draws a rubber band that selects the markers inside it (the AMS Studio basics).
-    fn net_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool, zk: u8) {
+    pub(crate) fn net_plot(&mut self, ui: &mut Ui, rect: Rect, sp: &Specimen, c: Coord, show_saved: bool, gc_view: bool, zk: u8) {
         let pal = self.pal();
         let p = ui.painter_at(rect);
         // the zoom state of this net (Ctrl + scroll zooms about the pointer; plain scroll and middle-drag pan)
@@ -2192,7 +2180,7 @@ impl App {
         }
     }
 
-    fn overview(&mut self, ui: &mut Ui, rect: Rect, preview: bool) {
+    fn overview(&mut self, ui: &mut Ui, rect: Rect, _preview: bool) {
         let Some(sp) = self.cur_spec().cloned() else { return };
         let c = self.eff_coord(&sp);
         let g = 4.0;
@@ -2208,17 +2196,16 @@ impl App {
         let i11 = self.card(ui, PlotTag::Susc, r11);
         self.net_plot(ui, i00, &sp, c, true, false, 1);
         self.zijd_plot(ui, i01, &sp, c, false);
-        let show = self.preview_module_show(preview);
+        let show = self.preview_module_show(true);
         self.module_plot(ui, i10, &sp, c, show, true, [false, self.decay_log_y]);
-        if preview {
-            // the M / MXYZ switch and the log axis of the Preview window sit in the header of the decay card
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(i10.right() - 186.0, i10.top() - 23.0), Vec2::new(150.0, 22.0))));
-            child.horizontal(|ui| {
-                ui.checkbox(&mut self.decay_log_y, "log y").on_hover_text("Show the M/Mmax axis in decades; values of 0 and less are not drawn");
-                ui.radio_value(&mut self.preview_mxyz, false, "M");
-                ui.radio_value(&mut self.preview_mxyz, true, "MXYZ");
-            });
-        }
+        // The M / MXYZ switch and log y tick sit in the decay card header on both Specimen plots and Set plots > Overview.
+        let head = Rect::from_min_max(Pos2::new(r10.left() + 120.0, r10.top()), Pos2::new(r10.right() - 28.0, r10.top() + 24.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(head).scope_id(ui.scope_id().with("decay_card_head")));
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.radio_value(&mut self.preview_mxyz, true, "MXYZ");
+            ui.radio_value(&mut self.preview_mxyz, false, "M");
+            ui.checkbox(&mut self.decay_log_y, "log y").on_hover_text("Show the M/Mmax axis in decades; values of 0 and less are not drawn");
+        });
         self.susc_plot(ui, i11, &sp, c);
     }
 
@@ -2833,5 +2820,16 @@ mod tests {
         assert_eq!(app.aniso.cur, 1);
         app.step_specimen(-10);
         assert_eq!(app.aniso.cur, 0);
+    }
+
+    #[test]
+    fn aniso_band_pick_includes_measured_remanences_when_unheld() {
+        let hits = vec![
+            (Pos2::new(50.0, 50.0), 1u8, 0usize, usize::MAX),
+            (Pos2::new(200.0, 200.0), 1u8, 1usize, 0usize),
+        ];
+        let band = Rect::from_min_max(Pos2::new(40.0, 40.0), Pos2::new(60.0, 60.0));
+        assert_eq!(aniso_band_pick(&hits, band, k_axis_mask(egui::Modifiers::NONE)), vec![0]);
+        assert!(aniso_band_pick(&hits, band, k_axis_mask(egui::Modifiers::CTRL)).is_empty());
     }
 }

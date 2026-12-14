@@ -28,8 +28,8 @@ fn main() -> eframe::Result {
         std::fs::write(dir.join("icon.ico"), icon::ico_bytes(&[256, 64, 48, 32, 16])).expect("ico");
         return Ok(());
     }
-    // `--stereo-png OUT.png FILE [CUBE] [--coord spec|geo|tilt|full]`: renders just the stereonet pane of one specimen
-    // headlessly and writes the PNG; AMS Studio's popped-out window imports it (see shot.rs).
+    // `--stereo-png OUT.png FILE [CUBE] [--coord spec|geo|tilt|full] [--dark|--light] [--bare]`: renders just
+    // the stereonet pane of one specimen headlessly and writes the PNG; AMS Studio imports it (see shot.rs).
     if args.get(1).map(|a| a == "--stereo-png").unwrap_or(false) {
         let mut rest = args.iter().skip(2);
         let out = rest.next().cloned();
@@ -37,18 +37,26 @@ fn main() -> eframe::Result {
         let (out, file) = match (out, file) {
             (Some(o), Some(f)) => (std::path::PathBuf::from(o), std::path::PathBuf::from(f)),
             _ => {
-                eprintln!("usage: arm-studio --stereo-png OUT.png FILE [CUBE] [--coord spec|geo|tilt|full]");
+                eprintln!("usage: arm-studio --stereo-png OUT.png FILE [CUBE] [--coord spec|geo|tilt|full] [--dark|--light] [--bare]");
                 return Ok(());
             }
         };
         let mut cube: Option<String> = None;
         let mut coord: Option<String> = None;
+        let mut dark: Option<bool> = None;
+        let mut bare = false;
         let mut it = rest.peekable();
         while let Some(a) = it.next() {
             if a == "--coord" {
                 coord = it.next().cloned();
             } else if let Some(v) = a.strip_prefix("--coord=") {
                 coord = Some(v.to_string());
+            } else if a == "--dark" {
+                dark = Some(true);
+            } else if a == "--light" {
+                dark = Some(false);
+            } else if a == "--bare" {
+                bare = true;
             } else {
                 cube = Some(a.clone());
             }
@@ -58,7 +66,7 @@ fn main() -> eframe::Result {
                 .into_iter()
                 .find(|k| k.label().eq_ignore_ascii_case(&c) || format!("{k:?}").eq_ignore_ascii_case(&c))
         });
-        let r = shot::render_stereo_png(&out, &file, cube.as_deref(), coord);
+        let r = shot::render_stereo_png(&out, &file, cube.as_deref(), coord, dark, bare);
         match r {
             Ok(()) => println!("wrote {}", out.display()),
             Err(e) => {
